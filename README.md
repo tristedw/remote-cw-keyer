@@ -19,6 +19,7 @@ paddle -> Pro Micro (iambic keyer + sidetone + decode)
        -> SCU-17 DTR -> FT-450D
 ```
 
+- **Plug in and go.** The Pro Micro also shows up as a USB keyboard, so on any computer it types what you send into whatever window is in front, with no software installed. When the bridge app is running it takes over the typing and adds the panel, computer sidetone and a check that RustDesk is in front.
 - **Keyer runs on the client.** An Arduino Pro Micro reads the paddle and does iambic keying with paddle memory and debounce. Settings live in its EEPROM.
 - **It decodes as you send.** The keyer knows every element it played, so decoding is exact. No audio DSP.
 - **Only text crosses the network.** The bridge types letters into the RustDesk window. Jitter does not matter when the payload is a whole letter.
@@ -112,8 +113,8 @@ Two things that broke over RustDesk's Map mode and how the bridge handles them:
 | --- | --- |
 | Keyer to PC | Decoded characters, a space at each word gap, `?` for anything it can't decode |
 | Keyer to PC | `0x01` key down, `0x02` key up, only after `S1` |
-| Keyer to PC | `0x1E` settings report `0x1F`, e.g. `V2 W28 L26 G50 M50 X0 B1 P600` |
-| PC to keyer | `W` wpm, `L` letter gap, `G` word gap (tenths of a dit), `M` memory %, `X` swap, `B` piezo on, `P` piezo Hz, `S` events, `Q` report, `E` save |
+| Keyer to PC | `0x1E` settings report `0x1F`, e.g. `V3 W28 L26 G50 M50 X0 B1 P600 K1 A1 C15` |
+| PC to keyer | `W` wpm, `L` letter gap, `G` word gap (tenths of a dit), `M` memory %, `X` swap, `B` piezo on, `P` piezo Hz, `K` keyboard typing, `A` N1MM auto window, `C` close delay, `H` bridge is typing, `S` events, `T` test text, `Q` report, `E` save |
 
 ## Layout
 

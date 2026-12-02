@@ -49,6 +49,7 @@ DEFAULTS = {
 KEYER_CMDS = {
     "wpm": "W", "letter_gap": "L", "word_gap": "G", "memory": "M",
     "swap": "X", "piezo_on": "B", "piezo_hz": "P",
+    "hid_on": "K", "auto_win": "A", "hid_close": "C",
 }
 KEYER_KEYS = {v: k for k, v in KEYER_CMDS.items()}
 
@@ -400,6 +401,8 @@ class Bridge:
         kind = type(DEFAULTS[key])
         self.cfg[key] = kind(value) if kind is not bool else bool(value)
         save_config(self.cfg)
+        if key == "n1mm_auto":
+            self.set_keyer("auto_win", 1 if self.cfg[key] else 0)
         if key == "sidetone_on":
             self._start_tone() if self.cfg[key] and not self.tone else None
             self._stop_tone() if not self.cfg[key] else None
@@ -430,6 +433,9 @@ class Bridge:
                         if val is not None:
                             self.send(f"{KEYER_CMDS[key]}{val}")
                     self.send("S1")
+                    self.send("H1")  # the bridge types while it's running, the keyer stops
+                    self.send(f"A{1 if self.cfg['n1mm_auto'] else 0}")
+                    self.send(f"C{int(self.cfg['close_after'] * 10)}")
                     self.send("Q")
                     print(f"keyer on {port}")
                     notify("Keyer connected", f"{self.keyer.get('wpm', '')} wpm. Panel at 127.0.0.1:{self.args.ui_port}")

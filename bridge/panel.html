@@ -292,6 +292,10 @@
         <p class="hint">Letters are held back unless this app is in front, so nothing lands in the wrong place.</p>
       </div>
       <div class="ctl">
+        <div class="row"><label for="hid_on">Keyer types on its own</label><span class="switch"><input type="checkbox" id="hid_on"><span></span></span></div>
+        <p class="hint">When this app isn't running the keyer types as a USB keyboard, so it works on any computer. Keep RustDesk in front.</p>
+      </div>
+      <div class="ctl">
         <div class="row"><label for="any_window">Type into any app</label><span class="switch"><input type="checkbox" id="any_window"><span></span></span></div>
         <p class="hint">Handy for testing in a text editor.</p>
       </div>
@@ -319,7 +323,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const KEYER = ["wpm", "letter_gap", "word_gap", "memory", "swap", "piezo_on", "piezo_hz"];
+const KEYER = ["wpm", "letter_gap", "word_gap", "memory", "swap", "piezo_on", "piezo_hz", "hid_on"];
 const BRIDGE = ["typing", "window", "any_window", "sidetone_on", "sidetone_hz", "volume", "n1mm_auto"];
 let state = { connected: false, keyer: {}, bridge: {} };
 let text = "";
