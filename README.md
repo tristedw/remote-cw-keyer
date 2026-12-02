@@ -19,7 +19,7 @@ paddle -> Pro Micro (iambic keyer + sidetone + decode)
        -> SCU-17 DTR -> FT-450D
 ```
 
-- **Keyer runs on the client.** An Arduino Pro Micro reads the paddle and does iambic keying with dit/dah memory. A piezo gives sidetone right away, so you hear yourself with no network delay.
+- **Keyer runs on the client.** An Arduino Pro Micro reads the paddle and does iambic keying with dit/dah memory. Sidetone comes from a piezo on the board or from the computer speakers, either way with no network delay.
 - **It decodes as you send.** The keyer already knows every element it played, so decoding is exact. No audio DSP needed. Letter gap is 3 dits, word gap is 7.
 - **Only text crosses the network.** `bridge.py` reads letters off the serial port and types them into the RustDesk window. Jitter does not matter when the payload is a whole letter.
 - **N1MM does the keying at the station.** In CW keyboard mode N1MM sends each letter as it arrives, out the SCU-17's DTR line, the same as its macros. N1MM keeps both COM ports, so nothing fights over them.
@@ -37,7 +37,7 @@ If you need your own timing on the air, you need a keyer at the station and a de
 
 - Arduino Pro Micro (ATmega32U4) or a Nano
 - 3.5 mm stereo jack for the paddle
-- Piezo buzzer or small speaker
+- Piezo buzzer or small speaker (optional if you use computer sidetone)
 
 | Paddle | Pin |
 | --- | --- |
@@ -77,6 +77,7 @@ pip install -r requirements.txt
 python bridge.py --list                          # find the port
 python bridge.py /dev/cu.usbmodem101 --wpm 22    # macOS
 python bridge.py COM5 --wpm 22                   # Windows
+python bridge.py /dev/cu.usbmodem101 --sidetone 600   # with sidetone on the speakers
 ```
 
 | Option | What it does |
@@ -84,9 +85,13 @@ python bridge.py COM5 --wpm 22                   # Windows
 | `--wpm N` | Sets the keyer speed when it connects |
 | `--window NAME` | Only types while the focused window or app contains NAME (default `RustDesk`) |
 | `--any-window` | Skips the focus check |
+| `--sidetone HZ` | Plays sidetone on the computer at HZ |
+| `--volume V` | Sidetone volume, 0 to 1 (default 0.3) |
 | `--list` | Lists serial ports |
 
 The focus check stops stray letters from landing in other apps when you click away. It works on Windows and macOS. The bridge reconnects on its own if the USB gets pulled.
+
+Computer sidetone works off key down and key up events the keyer sends over USB, so it follows the paddle with only a few ms of lag. It ramps in and out over 4 ms so it doesn't click.
 
 On macOS, give your terminal permission under **System Settings > Privacy & Security > Accessibility** or it can't type.
 
@@ -103,7 +108,9 @@ On macOS, give your terminal permission under **System Settings > Privacy & Secu
 | Direction | Data |
 | --- | --- |
 | Keyer to PC | Decoded characters, a space at each word gap, `?` for anything it can't decode |
-| PC to keyer | `W<wpm>\n`, 5 to 50 |
+| Keyer to PC | `0x01` key down, `0x02` key up, only after `S1` |
+| PC to keyer | `W<wpm>\n` sets speed, 5 to 50 (default 28) |
+| PC to keyer | `S1\n` / `S0\n` turns key events on or off |
 
 ## Layout
 

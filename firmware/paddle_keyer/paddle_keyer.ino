@@ -1,13 +1,19 @@
 // Paddle keyer + decoder for remote CW over RustDesk
 // Wiring (Pro Micro / Leonardo / Nano): dit D2, dah D3, common GND, piezo D9 to GND
-// Serial 115200. Sends decoded chars out. Accepts "W<wpm>\n" to set speed.
+// Serial 115200. Sends decoded chars out.
+// Commands in: "W<wpm>\n" sets speed, "S1\n" / "S0\n" turns key events on/off
+// Key events: 0x01 = key down, 0x02 = key up (for sidetone on the computer)
 
 const int DIT_PIN = 2;
 const int DAH_PIN = 3;
 const int BUZ_PIN = 9;
 const int TONE_HZ = 600;
 
-int wpm = 20;
+const byte EV_DOWN = 0x01;
+const byte EV_UP = 0x02;
+
+int wpm = 28;
+bool sendEvents = false;
 String code = "";
 unsigned long lastEl = 0;
 bool spaceSent = true;
@@ -43,14 +49,24 @@ void latch(char e, char& mem) {
   if (e == '-' && ditDown()) mem = '.';
 }
 
+void keyDown() {
+  tone(BUZ_PIN, TONE_HZ);
+  if (sendEvents) Serial.write(EV_DOWN);
+}
+
+void keyUp() {
+  noTone(BUZ_PIN);
+  if (sendEvents) Serial.write(EV_UP);
+}
+
 char sendEl(char e) {
   char mem = 0;
   unsigned long len = (e == '.') ? ditMs() : ditMs() * 3;
 
-  tone(BUZ_PIN, TONE_HZ);
+  keyDown();
   unsigned long t = millis();
   while (millis() - t < len) latch(e, mem);
-  noTone(BUZ_PIN);
+  keyUp();
 
   t = millis();
   while (millis() - t < ditMs()) latch(e, mem);
@@ -61,6 +77,16 @@ char sendEl(char e) {
   return mem;
 }
 
+void handleCmd(char* buf) {
+  char c = buf[0];
+  int v = atoi(buf + 1);
+  if (c == 'W' || c == 'w') {
+    if (v >= 5 && v <= 50) wpm = v;
+  } else if (c == 'S' || c == 's') {
+    sendEvents = (v == 1);
+  }
+}
+
 void readSerial() {
   static char buf[8];
   static byte n = 0;
@@ -68,10 +94,7 @@ void readSerial() {
     char c = Serial.read();
     if (c == '\n' || c == '\r') {
       buf[n] = 0;
-      if (n > 1 && (buf[0] == 'W' || buf[0] == 'w')) {
-        int v = atoi(buf + 1);
-        if (v >= 5 && v <= 50) wpm = v;
-      }
+      if (n > 1) handleCmd(buf);
       n = 0;
     } else if (n < sizeof(buf) - 1) {
       buf[n++] = c;
