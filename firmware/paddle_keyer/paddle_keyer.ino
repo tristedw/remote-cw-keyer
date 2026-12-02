@@ -19,6 +19,12 @@
 //   K<0|1>    type as a USB keyboard when the bridge isn't running
 //   A<0|1>    open N1MM's Send CW window (Ctrl+K) before typing, close it after
 //   C<n>      close the window this many tenths of a second after the last letter
+//   I<0|1>    iambic mode A (0, no paddle memory) or B (1)
+//   D<ms>     debounce, 0 to 20
+//   O<code>   ASCII code of the key that opens N1MM's Send CW window (107 = k)
+//   N<mask>   modifiers held with it: 1 ctrl, 2 shift, 4 alt, 8 gui/cmd/win
+//   Z<0|1>    press Enter to close the window after the last letter
+//   R         reset everything to defaults
 //   H<0|1>    bridge is (1) or isn't (0) doing the typing. resets when the port closes
 //   S<0|1>    key events on/off
 //   T<text>   act as if <text> was just keyed (for testing)
@@ -35,7 +41,6 @@
 const int DIT_PIN = 2;
 const int DAH_PIN = 3;
 const int BUZ_PIN = 9;
-const int DEBOUNCE_MS = 3;
 
 const byte EV_DOWN = 0x01;
 const byte EV_UP = 0x02;
@@ -43,7 +48,7 @@ const byte FRAME_START = 0x1E;
 const byte FRAME_END = 0x1F;
 
 const uint16_t MAGIC = 0xC0DE;
-const uint8_t VERSION = 3;
+const uint8_t VERSION = 4;
 
 struct Settings {
   uint16_t magic;
@@ -58,10 +63,16 @@ struct Settings {
   uint8_t hidOn;      // type as a keyboard when the bridge isn't running
   uint8_t autoWin;    // wrap letters in N1MM's Send CW window
   uint8_t closeAfter; // tenths of a second
+  uint8_t iambicB;    // 1 = mode B with paddle memory, 0 = mode A
+  uint8_t debounceMs;
+  uint8_t openKey;    // ascii
+  uint8_t openMods;   // 1 ctrl, 2 shift, 4 alt, 8 gui
+  uint8_t closeEnter;
 };
 
 // 26 and 50 leave room for a slightly late lever without merging letters
-Settings cfg = {MAGIC, VERSION, 28, 26, 50, 50, 0, 1, 600, 1, 1, 15};
+const Settings DEFAULTS = {MAGIC, VERSION, 28, 26, 50, 50, 0, 1, 600, 1, 1, 15, 1, 3, 'k', 1, 1};
+Settings cfg = DEFAULTS;
 
 bool sendEvents = false;
 bool bridgeTyping = false;
@@ -101,7 +112,7 @@ bool dahDown() { return digitalRead(cfg.swap ? DIT_PIN : DAH_PIN) == LOW; }
 bool stable(bool (*down)()) {
   if (!down()) return false;
   unsigned long t = millis();
-  while (millis() - t < DEBOUNCE_MS) {
+  while (millis() - t < cfg.debounceMs) {
     if (!down()) return false;
   }
   return true;
@@ -115,20 +126,21 @@ char decode(const String& s) {
 }
 
 void loadSettings() {
-  Settings s;
-  EEPROM.get(0, s);
-  if (s.magic == MAGIC && s.version == VERSION) {
-    cfg = s;
-  } else if (s.magic == MAGIC && s.version == 2) {
-    // keep what was set on the older firmware, new fields get defaults
-    cfg.wpm = s.wpm;
-    cfg.letterGap = s.letterGap;
-    cfg.wordGap = s.wordGap;
-    cfg.memPoint = s.memPoint;
-    cfg.swap = s.swap;
-    cfg.piezoOn = s.piezoOn;
-    cfg.piezoHz = s.piezoHz;
-  }
+  // older layouts are a prefix of this one, so keep whatever they had and
+  // let the newer fields fall back to defaults
+  uint16_t magic;
+  uint8_t version;
+  EEPROM.get(0, magic);
+  EEPROM.get(2, version);
+  if (magic != MAGIC) return;
+  size_t len = 0;
+  if (version == 2) len = offsetof(Settings, hidOn);
+  else if (version == 3) len = offsetof(Settings, iambicB);
+  else if (version == VERSION) len = sizeof(Settings);
+  if (!len) return;
+  uint8_t* p = (uint8_t*)&cfg;
+  for (size_t i = 0; i < len; i++) p[i] = EEPROM.read(i);
+  cfg.version = VERSION;
 }
 
 void saveSettings() {
@@ -148,6 +160,11 @@ void report() {
   Serial.print(" K"); Serial.print(cfg.hidOn);
   Serial.print(" A"); Serial.print(cfg.autoWin);
   Serial.print(" C"); Serial.print(cfg.closeAfter);
+  Serial.print(" I"); Serial.print(cfg.iambicB);
+  Serial.print(" D"); Serial.print(cfg.debounceMs);
+  Serial.print(" O"); Serial.print(cfg.openKey);
+  Serial.print(" N"); Serial.print(cfg.openMods);
+  Serial.print(" Z"); Serial.print(cfg.closeEnter);
   Serial.write(FRAME_END);
 }
 
@@ -178,8 +195,11 @@ void serviceKeyboard() {
         outTail = (outTail + 1) % sizeof(outBuf);
         return;
       }
-      Keyboard.press(KEY_LEFT_CTRL);
-      Keyboard.press('k');
+      if (cfg.openMods & 1) Keyboard.press(KEY_LEFT_CTRL);
+      if (cfg.openMods & 2) Keyboard.press(KEY_LEFT_SHIFT);
+      if (cfg.openMods & 4) Keyboard.press(KEY_LEFT_ALT);
+      if (cfg.openMods & 8) Keyboard.press(KEY_LEFT_GUI);
+      Keyboard.press(cfg.openKey);
       Keyboard.releaseAll();
       win = WIN_OPENING;
       winAt = now;
@@ -198,7 +218,7 @@ void serviceKeyboard() {
 
   // Enter closes Send CW and lets whatever is queued finish going out
   if (win == WIN_OPEN && now - lastTyped > (unsigned long)cfg.closeAfter * 100) {
-    Keyboard.write(KEY_RETURN);
+    if (cfg.closeEnter) Keyboard.write(KEY_RETURN);
     win = WIN_CLOSED;
   }
 }
@@ -232,12 +252,14 @@ char sendEl(char e) {
   keyDown();
   unsigned long t = millis();
   while (millis() - t < len) {
-    if (millis() - t >= arm) latch(e, mem);
+    if (cfg.iambicB && millis() - t >= arm) latch(e, mem);
   }
   keyUp();
 
   t = millis();
-  while (millis() - t < ditMs()) latch(e, mem);
+  while (millis() - t < ditMs()) {
+    if (cfg.iambicB) latch(e, mem);
+  }
 
   code += e;
   lastEl = millis();
@@ -259,6 +281,12 @@ void handleCmd(char* buf) {
     case 'K': cfg.hidOn = (v == 1); break;
     case 'A': cfg.autoWin = (v == 1); break;
     case 'C': if (v >= 5 && v <= 100) cfg.closeAfter = v; break;
+    case 'I': cfg.iambicB = (v == 1); break;
+    case 'D': if (v >= 0 && v <= 20) cfg.debounceMs = v; break;
+    case 'O': if (v >= 33 && v <= 126) cfg.openKey = v; break;
+    case 'N': if (v >= 0 && v <= 15) cfg.openMods = v; break;
+    case 'Z': cfg.closeEnter = (v == 1); break;
+    case 'R': cfg = DEFAULTS; saveSettings(); report(); break;
     case 'H': bridgeTyping = (v == 1); break;
     case 'S': sendEvents = (v == 1); break;
     case 'T': for (char* p = buf + 1; *p; p++) emit(toupper(*p)); break;

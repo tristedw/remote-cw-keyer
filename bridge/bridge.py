@@ -43,13 +43,18 @@ DEFAULTS = {
     "volume": 0.3,
     "n1mm_auto": True,
     "close_after": 1.5,
+    "notify": True,
+    "open_ui": False,
 }
+
+AGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / "ca.ve7txk.remote-cw-keyer.plist"
 
 # keyer setting name -> serial command letter
 KEYER_CMDS = {
     "wpm": "W", "letter_gap": "L", "word_gap": "G", "memory": "M",
     "swap": "X", "piezo_on": "B", "piezo_hz": "P",
     "hid_on": "K", "auto_win": "A", "hid_close": "C",
+    "iambic_b": "I", "debounce": "D", "open_key": "O", "open_mods": "N", "close_enter": "Z",
 }
 KEYER_KEYS = {v: k for k, v in KEYER_CMDS.items()}
 
@@ -65,6 +70,15 @@ MAC_KEYS = {
     "9": (25, False), "0": (29, False), "/": (44, False), "?": (44, True),
     ".": (47, False), ",": (43, False), "=": (24, False), " ": (49, False),
 }
+
+
+MAC_LETTERS = {
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+    "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32,
+    "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+}
+# modifier bit -> (mac key code, flag mask)
+MAC_MODS = {1: (59, 0x40000), 2: (56, 0x20000), 4: (58, 0x80000), 8: (55, 0x100000)}
 
 
 class _MacKeys:
@@ -94,14 +108,21 @@ class _MacKeys:
         q.CGEventPost(0, e)
         q.CFRelease(e)
 
-    def ctrl(self, vk):
-        self.post(59, True, self.CTRL, self.FLAGS_CHANGED)
+    def combo(self, vk, mods):
+        held = [MAC_MODS[b] for b in (1, 2, 4, 8) if mods & b]
+        flags = 0
+        for code, mask in held:
+            flags |= mask
+            self.post(code, True, flags, self.FLAGS_CHANGED)
+            time.sleep(0.02)
+        self.post(vk, True, flags)
         time.sleep(0.03)
-        self.post(vk, True, self.CTRL)
-        time.sleep(0.03)
-        self.post(vk, False, self.CTRL)
-        time.sleep(0.03)
-        self.post(59, False, 0, self.FLAGS_CHANGED)
+        self.post(vk, False, flags)
+        time.sleep(0.02)
+        for code, mask in reversed(held):
+            flags &= ~mask
+            self.post(code, False, flags, self.FLAGS_CHANGED)
+            time.sleep(0.02)
 
     def tap(self, vk):
         self.post(vk, True)
@@ -111,15 +132,21 @@ class _MacKeys:
 mac_keys = _MacKeys() if sys.platform == "darwin" else None
 
 
-def open_n1mm_cw():
-    # Ctrl+K opens N1MM's Send CW window
+def open_n1mm_cw(key="k", mods=1):
+    # Ctrl+K opens N1MM's Send CW window by default. the key and modifiers can be
+    # changed in the panel, and the keyer uses the same ones in keyboard mode.
+    key = (key or "k").lower()
     if mac_keys:
-        mac_keys.ctrl(40)
+        vk = MAC_LETTERS.get(key) or MAC_KEYS.get(key, (40, False))[0]
+        mac_keys.combo(vk, mods)
     else:
-        kb.press(Key.ctrl)
-        kb.press(KeyCode.from_char("k"))
-        kb.release(KeyCode.from_char("k"))
-        kb.release(Key.ctrl)
+        held = [k for b, k in ((1, Key.ctrl), (2, Key.shift), (4, Key.alt), (8, Key.cmd)) if mods & b]
+        for k in held:
+            kb.press(k)
+        kb.press(KeyCode.from_char(key))
+        kb.release(KeyCode.from_char(key))
+        for k in reversed(held):
+            kb.release(k)
     time.sleep(0.3)  # give the window time to open before the first letter lands
 
 
@@ -359,6 +386,7 @@ class Bridge:
             "can_type": can_type(),
             "focus_ok": self.focus_ok,
             "text": self.text[-200:],
+            "login": AGENT_PLIST.exists(),
         }
 
     # ----- sidetone -----
@@ -426,6 +454,16 @@ class Bridge:
                 self.claim_typing()
                 self.emit("state", **self.state())
 
+    def set_login(self, on):
+        if sys.platform != "darwin":
+            return
+        uid = os.getuid()
+        if on:
+            subprocess.run([str(HERE / "install-agent.sh")], capture_output=True)
+        else:
+            subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(AGENT_PLIST)], capture_output=True)
+            AGENT_PLIST.unlink(missing_ok=True)
+
     def parse_report(self, body):
         for tok in body.split():
             k, v = tok[0], tok[1:]
@@ -454,9 +492,9 @@ class Bridge:
                     self.send(f"C{int(self.cfg['close_after'] * 10)}")
                     self.send("Q")
                     print(f"keyer on {port}")
-                    notify("Keyer connected", f"{self.keyer.get('wpm', '')} wpm. Panel at 127.0.0.1:{self.args.ui_port}")
+                    self.cfg["notify"] and notify("Keyer connected", f"{self.keyer.get('wpm', '')} wpm. Panel at 127.0.0.1:{self.args.ui_port}")
                     self.emit("state", **self.state())
-                    if self.args.open_ui and not self.opened_ui:
+                    if (self.args.open_ui or self.cfg["open_ui"]) and not self.opened_ui:
                         self.opened_ui = True
                         open_panel(self.args.ui_port)
                     return
@@ -475,7 +513,7 @@ class Bridge:
         self.ser = None
         self.opened_ui = False
         print("keyer unplugged, waiting")
-        notify("Keyer unplugged", "Waiting for it to come back")
+        self.cfg["notify"] and notify("Keyer unplugged", "Waiting for it to come back")
         self.emit("state", **self.state())
 
     # ----- typing -----
@@ -501,7 +539,7 @@ class Bridge:
                 if self.cfg["n1mm_auto"] and not self.cw_open:
                     if c == " ":
                         continue  # nothing to send yet, don't open the window for a space
-                    open_n1mm_cw()
+                    open_n1mm_cw(chr(self.keyer.get("open_key", 107)), self.keyer.get("open_mods", 1))
                     self.cw_open = True
                     self.emit("cw_window", open=True)
                 press(c.lower())
@@ -517,7 +555,8 @@ class Bridge:
             if time.monotonic() - self.last_typed < self.cfg["close_after"]:
                 continue
             with self.type_lock:
-                if self.cw_open and (self.cfg["any_window"] or self._target_ok()):
+                if (self.cw_open and self.keyer.get("close_enter", 1)
+                        and (self.cfg["any_window"] or self._target_ok())):
                     close_n1mm_cw()
                 self.cw_open = False
                 self.emit("cw_window", open=False)
@@ -676,6 +715,19 @@ def make_handler(bridge):
                 # push text through the same path the keyer's letters take
                 for c in str(data.get("text", ""))[:200]:
                     bridge.typed.put(c)
+            elif self.path == "/api/reset-keyer":
+                bridge.send("R")
+            elif self.path == "/api/tone-test":
+                if bridge.tone:
+                    def beep():
+                        bridge.tone.key(True)
+                        time.sleep(0.6)
+                        bridge.tone.key(False)
+                    threading.Thread(target=beep, daemon=True).start()
+            elif self.path == "/api/login":
+                on = bool(data.get("on"))
+                # turning it off from the agent itself ends this process, so reply first
+                threading.Timer(0.3, bridge.set_login, args=(on,)).start()
             elif self.path == "/api/clear":
                 bridge.text = ""
                 bridge.emit("state", **bridge.state())
