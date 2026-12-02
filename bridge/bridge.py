@@ -77,8 +77,10 @@ MAC_LETTERS = {
     "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32,
     "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
 }
-# modifier bit -> (mac key code, flag mask)
-MAC_MODS = {1: (59, 0x40000), 2: (56, 0x20000), 4: (58, 0x80000), 8: (55, 0x100000)}
+# modifier bit -> (mac key code, flag mask). each mask carries the left-side device
+# bit too (0x1 ctrl, 0x2 shift, 0x20 alt, 0x8 cmd). remote desktop apps check it,
+# and a Control without it never reaches the far end.
+MAC_MODS = {1: (59, 0x40000 | 0x1), 2: (56, 0x20000 | 0x2), 4: (58, 0x80000 | 0x20), 8: (55, 0x100000 | 0x8)}
 
 
 class _MacKeys:
