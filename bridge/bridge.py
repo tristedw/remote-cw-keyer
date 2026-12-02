@@ -325,6 +325,7 @@ class Bridge:
         self.focus_ok = None
         self.opened_ui = False
         self.type_lock = threading.Lock()
+        self.bridge_types = False
         self.cw_open = False
         self.last_typed = 0.0
         if self.cfg["sidetone_on"]:
@@ -410,6 +411,21 @@ class Bridge:
             self.tone.set(hz=self.cfg["sidetone_hz"], vol=self.cfg["volume"])
         self.emit("state", **self.state())
 
+    def claim_typing(self):
+        # only take typing over from the keyer when this process is actually
+        # allowed to send keystrokes, otherwise nothing would get typed at all
+        ok = can_type()
+        self.send("H1" if ok else "H0")
+        self.bridge_types = ok
+
+    def watch_permission(self):
+        # pick up a newly granted Accessibility permission without a restart
+        while True:
+            time.sleep(5)
+            if self.ser is not None and can_type() != self.bridge_types:
+                self.claim_typing()
+                self.emit("state", **self.state())
+
     def parse_report(self, body):
         for tok in body.split():
             k, v = tok[0], tok[1:]
@@ -433,7 +449,7 @@ class Bridge:
                         if val is not None:
                             self.send(f"{KEYER_CMDS[key]}{val}")
                     self.send("S1")
-                    self.send("H1")  # the bridge types while it's running, the keyer stops
+                    self.claim_typing()
                     self.send(f"A{1 if self.cfg['n1mm_auto'] else 0}")
                     self.send(f"C{int(self.cfg['close_after'] * 10)}")
                     self.send("Q")
@@ -469,7 +485,7 @@ class Bridge:
         threading.Thread(target=self._closer, daemon=True).start()
         while True:
             c = self.typed.get()
-            if not self.cfg["typing"]:
+            if not self.cfg["typing"] or not self.bridge_types:
                 continue
             ok = self.cfg["any_window"] or self._target_ok()
             if ok != self.focus_ok:
@@ -516,6 +532,7 @@ class Bridge:
 
     def run(self):
         threading.Thread(target=self.typer, daemon=True).start()
+        threading.Thread(target=self.watch_permission, daemon=True).start()
         self.connect()
         dit = lambda: 1.2 / (self.keyer.get("wpm") or 28)
         t_down = t_up = 0.0

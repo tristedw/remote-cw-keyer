@@ -77,7 +77,9 @@ To have it run in the background all the time and pick the keyer up whenever it'
 bridge/install-agent.sh
 ```
 
-Then allow Python under **System Settings > Privacy & Security > Accessibility** (macOS asks on first run), or it can decode but not type.
+Then allow Python under **System Settings > Privacy & Security > Accessibility** (macOS asks on first run). Until it's allowed the bridge leaves the typing to the keyer, so sending still works.
+
+The first time the keyer is plugged into a Mac, Keyboard Setup Assistant opens because macOS sees a new keyboard. Quit it, it only asks once.
 
 | Option | What it does |
 | --- | --- |
