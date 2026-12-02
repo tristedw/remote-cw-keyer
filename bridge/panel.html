@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remote CW keyer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --face: #dde3e8;
+    --plate: #f3f5f7;
+    --ink: #1a2633;
+    --soft: #5a6878;
+    --rule: #bcc6cf;
+    --glass: #0f1c24;
+    --glass-ink: #cfe3ea;
+    --glass-dim: #4d6672;
+    --signal: #f06a1d;
+    --ok: #2e7d5b;
+    --warn: #b4540f;
+    --radius-s: 6px;
+    --radius-l: 14px;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--face);
+    color: var(--ink);
+    font: 400 15px/1.55 "Poppins", system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 24px 40px; }
+
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
+  h1 { font-size: 24px; font-weight: 600; letter-spacing: -0.01em; margin: 0; line-height: 1.2; }
+  header p { margin: 2px 0 0; color: var(--soft); font-size: 14px; }
+  .status { display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 6px 12px; border-radius: 999px;
+    background: var(--plate); border: 1px solid var(--rule);
+    font-size: 13px; color: var(--soft); white-space: nowrap;
+  }
+  .chip i { width: 8px; height: 8px; border-radius: 50%; background: var(--rule); flex: none; }
+  .chip.ok i { background: var(--ok); }
+  .chip.warn { color: var(--warn); border-color: #e2b58f; }
+  .chip.warn i { background: var(--warn); }
+  .chip b { font-weight: 500; color: var(--ink); }
+
+  .notice {
+    display: none; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    background: #fbeee3; border: 1px solid #e2b58f; color: #6b3208;
+    border-radius: var(--radius-s); padding: 12px 16px; margin-bottom: 16px; font-size: 14px;
+  }
+  .notice.show { display: flex; }
+
+  /* the display window */
+  .display {
+    background: var(--glass); color: var(--glass-ink);
+    border-radius: var(--radius-l);
+    box-shadow: inset 0 0 0 1px #000, inset 0 2px 14px rgba(0,0,0,.55), 0 1px 0 #fff;
+    padding: 22px 24px 18px;
+    display: grid; grid-template-columns: auto 1fr; gap: 6px 28px;
+  }
+  .meter { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding-top: 4px; }
+  .led {
+    width: 18px; height: 18px; border-radius: 50%;
+    background: #3a2418; box-shadow: inset 0 1px 2px rgba(0,0,0,.6);
+    transition: background-color 20ms, box-shadow 20ms;
+  }
+  .led.on { background: var(--signal); box-shadow: 0 0 14px 2px rgba(240,106,29,.75), inset 0 -2px 3px rgba(0,0,0,.25); }
+  .speed { font-size: 56px; font-weight: 500; line-height: .95; letter-spacing: -0.03em; }
+  .speed small { display: block; font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--glass-dim); margin-top: 6px; }
+  .copy {
+    min-width: 0; align-self: end;
+    font-size: 36px; font-weight: 500; letter-spacing: .06em; line-height: 1.2;
+    white-space: nowrap; overflow: hidden; text-align: right;
+    direction: rtl; /* keeps the newest letters in view on the right */
+  }
+  .copy span { direction: ltr; unicode-bidi: bidi-override; }
+  .copy .cursor { display: inline-block; width: .5em; border-bottom: 3px solid var(--signal); margin-left: 2px; }
+  .copy.empty { color: var(--glass-dim); font-size: 18px; letter-spacing: 0; font-weight: 400; }
+  canvas { grid-column: 1 / -1; width: 100%; height: 86px; display: block; margin-top: 10px; }
+  .display-foot { grid-column: 1 / -1; display: flex; justify-content: space-between; font-size: 12px; color: var(--glass-dim); }
+  .display-foot button { color: var(--glass-dim); background: none; border: 0; font: inherit; cursor: pointer; padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+  .display-foot button:hover { color: var(--glass-ink); }
+
+  /* settings */
+  .settings {
+    margin-top: 22px; background: var(--plate);
+    border: 1px solid var(--rule); border-radius: var(--radius-l);
+    display: grid; grid-template-columns: repeat(3, 1fr);
+  }
+  .group { padding: 20px 22px 22px; }
+  .group + .group { border-left: 1px solid var(--rule); }
+  h2 { font-size: 16px; font-weight: 600; margin: 0 0 2px; }
+  .group > p { margin: 0 0 16px; color: var(--soft); font-size: 13px; }
+  .group.off .ctl { opacity: .45; pointer-events: none; }
+
+  .ctl { padding: 12px 0; border-top: 1px solid #dfe4e9; }
+  .ctl:first-of-type { border-top: 0; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .ctl label { font-weight: 500; font-size: 14px; }
+  .val { font-size: 14px; color: var(--soft); min-width: 64px; text-align: right; }
+  .hint { margin: 4px 0 0; font-size: 12.5px; color: var(--soft); line-height: 1.45; }
+
+  input[type=range] {
+    -webkit-appearance: none; appearance: none; width: 100%; margin: 10px 0 0;
+    height: 22px; background: transparent; cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(var(--ink), var(--ink)) 0 / var(--fill, 50%) 100% no-repeat, var(--rule); }
+  input[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--rule); }
+  input[type=range]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--ink); }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%;
+    background: var(--plate); border: 2px solid var(--ink);
+  }
+  input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: var(--plate); border: 2px solid var(--ink); }
+  input[type=range]:focus-visible { outline: none; }
+  input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(240,106,29,.35); }
+
+  .switch { position: relative; width: 40px; height: 24px; flex: none; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--rule); transition: background-color .15s; pointer-events: none; }
+  .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+  .switch input:checked + span { background: var(--ink); }
+  .switch input:checked + span::after { transform: translateX(16px); }
+  .switch input:focus-visible + span { box-shadow: 0 0 0 3px rgba(240,106,29,.45); }
+
+  .stepper { display: flex; align-items: center; gap: 6px; }
+  .stepper button, .btn {
+    font: 500 14px "Poppins", sans-serif; color: var(--ink);
+    background: #fff; border: 1px solid var(--rule); border-radius: var(--radius-s);
+    height: 32px; min-width: 32px; padding: 0 10px; cursor: pointer;
+  }
+  .stepper button:hover, .btn:hover { border-color: var(--ink); }
+  .stepper output { font-size: 20px; font-weight: 600; min-width: 34px; text-align: center; }
+  button:focus-visible, input[type=text]:focus-visible { outline: 3px solid rgba(240,106,29,.45); outline-offset: 1px; }
+  input[type=text] {
+    font: 400 14px "Poppins", sans-serif; color: var(--ink);
+    width: 140px; height: 32px; padding: 0 10px;
+    border: 1px solid var(--rule); border-radius: var(--radius-s); background: #fff;
+  }
+
+  /* station setup */
+  .setup { margin-top: 22px; display: grid; grid-template-columns: 220px 1fr; gap: 24px; padding: 0 4px; }
+  .setup h2 { margin-top: 2px; }
+  .setup > div > p { color: var(--soft); font-size: 13px; margin: 4px 0 0; }
+  ol { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 28px; }
+  ol li { counter-increment: step; position: relative; padding-left: 34px; font-size: 14px; }
+  ol li::before {
+    content: counter(step); position: absolute; left: 0; top: 0;
+    width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--ink);
+    font-size: 12px; font-weight: 600; display: grid; place-items: center;
+  }
+  kbd { font: 500 12.5px "Poppins", sans-serif; background: var(--plate); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
+
+  footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--rule); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--soft); }
+  footer strong { color: var(--ink); font-weight: 600; }
+  footer a { color: inherit; text-underline-offset: 3px; }
+
+  @media (max-width: 860px) {
+    .settings { grid-template-columns: 1fr; }
+    .group + .group { border-left: 0; border-top: 1px solid var(--rule); }
+    .setup { grid-template-columns: 1fr; gap: 12px; }
+  }
+  @media (max-width: 560px) {
+    .display { grid-template-columns: 1fr; }
+    .copy { font-size: 26px; }
+    .speed { font-size: 44px; }
+    ol { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .led, .switch span, .switch span::after { transition: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Remote CW keyer</h1>
+      <p>Paddle to N1MM over RustDesk</p>
+    </div>
+    <div class="status">
+      <span class="chip" id="chip-keyer"><i></i><span>Looking for the keyer</span></span>
+      <span class="chip" id="chip-typing"><i></i><span>Typing</span></span>
+    </div>
+  </header>
+
+  <div class="notice" id="ax-notice">
+    <span>The bridge can't type yet. Allow it under Privacy &amp; Security, Accessibility, then restart the bridge.</span>
+    <button class="btn" id="ax-open">Open Accessibility settings</button>
+  </div>
+
+  <section class="display" aria-label="Live keying">
+    <div class="meter">
+      <div class="led" id="led" role="img" aria-label="Key"></div>
+      <div class="speed"><span id="speed-big">--</span><small>words per minute</small></div>
+    </div>
+    <div class="copy empty" id="copy" aria-live="polite">Send something and it shows up here</div>
+    <canvas id="tape" aria-hidden="true"></canvas>
+    <div class="display-foot">
+      <span id="tape-note">Last 6 seconds of keying</span>
+      <button id="clear">Clear text</button>
+    </div>
+  </section>
+
+  <section class="settings">
+    <div class="group" id="g-keying">
+      <h2>Keying</h2>
+      <p>Saved on the keyer, so it keeps them when unplugged.</p>
+
+      <div class="ctl">
+        <div class="row">
+          <label id="l-wpm">Speed</label>
+          <div class="stepper" role="group" aria-labelledby="l-wpm">
+            <button data-step="-1" aria-label="Slower">&minus;</button>
+            <output id="o-wpm">28</output>
+            <button data-step="1" aria-label="Faster">+</button>
+          </div>
+        </div>
+        <input type="range" id="wpm" min="5" max="50" step="1" aria-labelledby="l-wpm">
+        <p class="hint">Match N1MM's CW speed to this.</p>
+      </div>
+
+      <div class="ctl">
+        <div class="row"><label for="letter_gap">Letter gap</label><span class="val" id="o-letter_gap"></span></div>
+        <input type="range" id="letter_gap" min="12" max="40" step="1" data-scale="10" data-unit=" dits">
+        <p class="hint">Pause that ends a letter. Lower it if letters run together.</p>
+      </div>
+
+      <div class="ctl">
+        <div class="row"><label for="word_gap">Word gap</label><span class="val" id="o-word_gap"></span></div>
+        <input type="range" id="word_gap" min="30" max="100" step="1" data-scale="10" data-unit=" dits">
+        <p class="hint">Pause that adds a space.</p>
+      </div>
+
+      <div class="ctl">
+        <div class="row"><label for="memory">Paddle memory</label><span class="val" id="o-memory"></span></div>
+        <input type="range" id="memory" min="0" max="100" step="5" data-unit="%">
+        <p class="hint">How far into an element the other lever starts to count. Raise it if you get extra dits or dahs.</p>
+      </div>
+
+      <div class="ctl">
+        <div class="row"><label for="swap">Swap paddles</label><span class="switch"><input type="checkbox" id="swap"><span></span></span></div>
+      </div>
+    </div>
+
+    <div class="group" id="g-sound">
+      <h2>Sidetone</h2>
+      <p>What you hear while sending.</p>
+
+      <div class="ctl">
+        <div class="row"><label for="sidetone_on">Computer speakers</label><span class="switch"><input type="checkbox" id="sidetone_on"><span></span></span></div>
+        <p class="hint">Runs about 25 ms behind on a Mac. The piezo has no delay.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="sidetone_hz">Pitch</label><span class="val" id="o-sidetone_hz"></span></div>
+        <input type="range" id="sidetone_hz" min="400" max="1000" step="10" data-unit=" Hz">
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="volume">Volume</label><span class="val" id="o-volume"></span></div>
+        <input type="range" id="volume" min="0" max="100" step="1" data-unit="%">
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="piezo_on">Piezo on the keyer</label><span class="switch"><input type="checkbox" id="piezo_on"><span></span></span></div>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="piezo_hz">Piezo pitch</label><span class="val" id="o-piezo_hz"></span></div>
+        <input type="range" id="piezo_hz" min="300" max="1200" step="10" data-unit=" Hz">
+      </div>
+    </div>
+
+    <div class="group" id="g-typing">
+      <h2>Typing</h2>
+      <p>Where the letters go.</p>
+
+      <div class="ctl">
+        <div class="row"><label for="typing">Send letters</label><span class="switch"><input type="checkbox" id="typing"><span></span></span></div>
+        <p class="hint">Turn off to practice without anything going out.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="n1mm_auto">Open N1MM's CW window for me</label><span class="switch"><input type="checkbox" id="n1mm_auto"><span></span></span></div>
+        <p class="hint">Opens Send CW when you start keying and closes it after you stop, so N1MM stays as normal. Don't press Ctrl + K yourself with this on.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="window">Only type into</label><input type="text" id="window" spellcheck="false"></div>
+        <p class="hint">Letters are held back unless this app is in front, so nothing lands in the wrong place.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="any_window">Type into any app</label><span class="switch"><input type="checkbox" id="any_window"><span></span></span></div>
+        <p class="hint">Handy for testing in a text editor.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="setup">
+    <div>
+      <h2>On the station PC</h2>
+      <p>Once per session.</p>
+    </div>
+    <ol>
+      <li>Connect RustDesk and set its keyboard mode to Map or Translate.</li>
+      <li>In N1MM, set the SCU-17 Standard port to CW with DTR as the key line.</li>
+      <li>Set N1MM's CW speed to <span id="setup-wpm">28</span> wpm.</li>
+      <li>Click N1MM's Entry window and send. The CW window opens and closes on its own.</li>
+    </ol>
+  </section>
+
+  <footer>
+    <span>Made by <strong>VE7TXK</strong></span>
+    <a href="https://github.com/tristedw/remote-cw-keyer" target="_blank" rel="noopener">Source on GitHub</a>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const KEYER = ["wpm", "letter_gap", "word_gap", "memory", "swap", "piezo_on", "piezo_hz"];
+const BRIDGE = ["typing", "window", "any_window", "sidetone_on", "sidetone_hz", "volume", "n1mm_auto"];
+let state = { connected: false, keyer: {}, bridge: {} };
+let text = "";
+let dragging = null;
+
+function post(path, body) {
+  return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+function fill(el) {
+  const p = (el.value - el.min) / (el.max - el.min) * 100;
+  el.style.setProperty("--fill", p + "%");
+}
+
+function label(el) {
+  const out = $("o-" + el.id);
+  if (!out) return;
+  const scale = +(el.dataset.scale || 1);
+  const v = el.value / scale;
+  out.textContent = (scale > 1 ? v.toFixed(1) : v) + (el.dataset.unit || "");
+}
+
+function setCtl(id, v) {
+  const el = $(id);
+  if (!el || v === undefined || v === null || dragging === id) return;
+  if (el.type === "checkbox") el.checked = !!v;
+  else if (el.type === "text") { if (document.activeElement !== el) el.value = v; }
+  else {
+    el.value = id === "volume" ? Math.round(v * 100) : v;
+    fill(el); label(el);
+  }
+}
+
+function render() {
+  const k = state.keyer || {}, b = state.bridge || {};
+  KEYER.forEach(id => setCtl(id, k[id]));
+  BRIDGE.forEach(id => setCtl(id, b[id]));
+  if (k.wpm) { $("o-wpm").textContent = k.wpm; $("speed-big").textContent = k.wpm; $("setup-wpm").textContent = k.wpm; }
+
+  $("g-keying").classList.toggle("off", !state.connected);
+  $("piezo_on").closest(".ctl").parentElement && ["piezo_on", "piezo_hz"].forEach(id => $(id).disabled = !state.connected);
+
+  const ck = $("chip-keyer");
+  ck.className = "chip " + (state.connected ? "ok" : "warn");
+  ck.lastElementChild.innerHTML = state.connected
+    ? `Keyer on <b>${(state.port || "").replace("/dev/cu.", "")}</b>`
+    : "Plug in the keyer";
+
+  const ct = $("chip-typing");
+  let tcls = "ok", ttxt = `Typing into <b>${b.any_window ? "any app" : (b.window || "RustDesk")}</b>`;
+  if (!b.typing) { tcls = ""; ttxt = "Letters off"; }
+  else if (!state.can_type) { tcls = "warn"; ttxt = "Can't type yet"; }
+  else if (state.focus_ok === false && !b.any_window) { tcls = "warn"; ttxt = `Held back until <b>${b.window}</b> is in front`; }
+  ct.className = "chip " + tcls;
+  ct.lastElementChild.innerHTML = ttxt;
+
+  $("ax-notice").classList.toggle("show", state.can_type === false);
+}
+
+function renderText() {
+  const el = $("copy");
+  if (!text.trim()) { el.className = "copy empty"; el.textContent = "Send something and it shows up here"; return; }
+  el.className = "copy";
+  el.innerHTML = "";
+  const s = document.createElement("span");
+  s.textContent = text.slice(-80);
+  const c = document.createElement("span");
+  c.className = "cursor";
+  el.append(s, c);
+}
+
+// controls
+document.querySelectorAll("input[type=range]").forEach(el => {
+  fill(el); label(el);
+  el.addEventListener("pointerdown", () => dragging = el.id);
+  el.addEventListener("pointerup", () => dragging = null);
+  el.addEventListener("input", () => {
+    fill(el); label(el);
+    if (el.id === "wpm") { $("o-wpm").textContent = el.value; $("speed-big").textContent = el.value; }
+    send(el.id, el.id === "volume" ? el.value / 100 : +el.value);
+  });
+});
+document.querySelectorAll("input[type=checkbox]").forEach(el =>
+  el.addEventListener("change", () => send(el.id, el.checked ? 1 : 0)));
+$("window").addEventListener("change", e => send("window", e.target.value.trim() || "RustDesk"));
+document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("click", () => {
+  const el = $("wpm");
+  el.value = Math.min(50, Math.max(5, +el.value + +btn.dataset.step));
+  el.dispatchEvent(new Event("input"));
+}));
+$("clear").addEventListener("click", () => { text = ""; renderText(); post("/api/clear", {}); });
+$("ax-open").addEventListener("click", () => post("/api/accessibility", {}));
+
+const timers = {};
+function send(key, value) {
+  clearTimeout(timers[key]);
+  timers[key] = setTimeout(() => {
+    if (KEYER.includes(key)) post("/api/keyer", { [key]: value });
+    else post("/api/bridge", { [key]: typeof DEFAULTS_BOOL[key] === "boolean" ? !!value : value });
+  }, 60);
+}
+const DEFAULTS_BOOL = { typing: true, any_window: false, sidetone_on: true, n1mm_auto: true };
+
+// tape
+const canvas = $("tape"), ctx = canvas.getContext("2d");
+const marks = [];   // {start, end}
+const letters = []; // {t, c}
+const WINDOW_MS = 6000;
+let keyDown = null;
+
+function resize() {
+  const r = canvas.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  canvas.width = r.width * d; canvas.height = r.height * d;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener("resize", resize); resize();
+
+function draw() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, now = performance.now();
+  const x = t => w - (now - t) / WINDOW_MS * w;
+  ctx.clearRect(0, 0, w, h);
+  const mid = 30;
+
+  ctx.fillStyle = "#1b2e38";
+  ctx.fillRect(0, mid - 1, w, 2);
+
+  ctx.fillStyle = "#f06a1d";
+  for (const m of marks) {
+    const x0 = x(m.start), x1 = x(m.end ?? now);
+    if (x1 < 0) continue;
+    ctx.beginPath();
+    ctx.roundRect(x0, mid - 9, Math.max(2, x1 - x0), 18, 3);
+    ctx.fill();
+  }
+  ctx.fillStyle = "#cfe3ea";
+  ctx.font = "500 15px Poppins, sans-serif";
+  ctx.textAlign = "center";
+  for (const l of letters) {
+    const lx = x(l.t);
+    if (lx < -20 || l.c === " ") continue;
+    ctx.fillText(l.c, lx, mid + 38);
+  }
+  while (marks.length && marks[0].end && x(marks[0].end) < -10) marks.shift();
+  while (letters.length && x(letters[0].t) < -20) letters.shift();
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+// live events
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === "state") {
+      state = m;
+      if (!text && m.text) { text = m.text; renderText(); }
+      if (m.text === "") { text = ""; renderText(); }
+      render();
+    } else if (m.type === "down") {
+      $("led").classList.add("on");
+      keyDown = { start: performance.now(), end: null };
+      marks.push(keyDown);
+    } else if (m.type === "up") {
+      $("led").classList.remove("on");
+      if (keyDown) keyDown.end = performance.now();
+      keyDown = null;
+    } else if (m.type === "char") {
+      text = (text + m.c).slice(-400);
+      letters.push({ t: performance.now(), c: m.c });
+      renderText();
+    } else if (m.type === "focus") {
+      state.focus_ok = m.ok; render();
+    }
+  };
+  es.onerror = () => {
+    state.connected = false; render();
+    $("chip-keyer").lastElementChild.textContent = "Bridge isn't running";
+  };
+}
+connect();
+</script>
+</body>
+</html>

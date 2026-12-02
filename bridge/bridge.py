@@ -1,33 +1,172 @@
-# Reads decoded CW chars from the paddle keyer and types them into RustDesk.
+# Remote CW keyer bridge.
 #
-#   pip install -r requirements.txt
-#   python bridge.py COM5 --wpm 28                    (Windows)
-#   python bridge.py /dev/cu.usbmodem101 --wpm 28     (macOS)
-#   python bridge.py PORT --any-window                (type into whatever has focus)
-#   python bridge.py PORT --sidetone 600              (sidetone on the computer speakers)
+# Reads decoded letters from the paddle keyer, types them into RustDesk (and from
+# there into N1MM), plays sidetone on the computer, and serves a control panel at
+# http://127.0.0.1:7373
+#
+#   python bridge.py                      find the keyer, run, panel on :7373
+#   python bridge.py --open-ui            also open the panel when the keyer plugs in
+#   python bridge.py --list               list serial ports
+#   python bridge.py PORT --debug         print elements, gaps and letters
 
 import argparse
+import ctypes
+import json
+import os
+import queue
+import re
 import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import serial
 from serial.tools import list_ports
-from pynput.keyboard import Controller
+from pynput.keyboard import Controller, Key, KeyCode
 
 EV_DOWN = 0x01
 EV_UP = 0x02
+FRAME_START = 0x1E
+FRAME_END = 0x1F
+
+HERE = Path(__file__).resolve().parent
+CONFIG_PATH = Path.home() / ".config" / "remote-cw-keyer" / "config.json"
+
+DEFAULTS = {
+    "typing": True,
+    "window": "RustDesk",
+    "any_window": False,
+    "sidetone_on": True,
+    "sidetone_hz": 600,
+    "volume": 0.3,
+    "n1mm_auto": True,
+    "close_after": 1.5,
+}
+
+# keyer setting name -> serial command letter
+KEYER_CMDS = {
+    "wpm": "W", "letter_gap": "L", "word_gap": "G", "memory": "M",
+    "swap": "X", "piezo_on": "B", "piezo_hz": "P",
+}
+KEYER_KEYS = {v: k for k, v in KEYER_CMDS.items()}
 
 kb = Controller()
 
-_focus_cache = {"t": 0.0, "name": None}
+# on a Mac pynput looks keys up by character, and for digits it can land on the
+# numeric keypad. remote desktop passes those through as keypad keys, and with
+# NumLock off on the far end 7 turns into Home, 1 into End, and so on. send the
+# main keyboard key codes for everything CW can produce that isn't a letter.
+MAC_KEYS = {
+    "1": (18, False), "2": (19, False), "3": (20, False), "4": (21, False),
+    "5": (23, False), "6": (22, False), "7": (26, False), "8": (28, False),
+    "9": (25, False), "0": (29, False), "/": (44, False), "?": (44, True),
+    ".": (47, False), ",": (43, False), "=": (24, False), " ": (49, False),
+}
 
+
+class _MacKeys:
+    """Posts key events straight to macOS. remote desktop apps track Control from
+    'flags changed' events, so a Control held by pynput never reaches the far end."""
+
+    CTRL = 0x40000 | 0x1
+    FLAGS_CHANGED = 12
+
+    def __init__(self):
+        q = ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        q.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+        q.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool]
+        q.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+        q.CGEventSetType.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        q.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+        q.CFRelease.argtypes = [ctypes.c_void_p]
+        self.q = q
+
+    def post(self, vk, down, flags=0, etype=None):
+        q = self.q
+        e = q.CGEventCreateKeyboardEvent(None, vk, down)
+        if etype is not None:
+            q.CGEventSetType(e, etype)
+        q.CGEventSetFlags(e, flags)
+        q.CGEventPost(0, e)
+        q.CFRelease(e)
+
+    def ctrl(self, vk):
+        self.post(59, True, self.CTRL, self.FLAGS_CHANGED)
+        time.sleep(0.03)
+        self.post(vk, True, self.CTRL)
+        time.sleep(0.03)
+        self.post(vk, False, self.CTRL)
+        time.sleep(0.03)
+        self.post(59, False, 0, self.FLAGS_CHANGED)
+
+    def tap(self, vk):
+        self.post(vk, True)
+        self.post(vk, False)
+
+
+mac_keys = _MacKeys() if sys.platform == "darwin" else None
+
+
+def open_n1mm_cw():
+    # Ctrl+K opens N1MM's Send CW window
+    if mac_keys:
+        mac_keys.ctrl(40)
+    else:
+        kb.press(Key.ctrl)
+        kb.press(KeyCode.from_char("k"))
+        kb.release(KeyCode.from_char("k"))
+        kb.release(Key.ctrl)
+    time.sleep(0.3)  # give the window time to open before the first letter lands
+
+
+def close_n1mm_cw():
+    # Enter closes Send CW and lets whatever is queued finish. Ctrl+K would cut it off.
+    if mac_keys:
+        mac_keys.tap(36)
+    else:
+        kb.press(Key.enter)
+        kb.release(Key.enter)
+
+
+def press(c):
+    if sys.platform == "darwin" and c in MAC_KEYS:
+        vk, shift = MAC_KEYS[c]
+        key = KeyCode.from_vk(vk)
+        if shift:
+            kb.press(Key.shift)
+        kb.press(key)
+        kb.release(key)
+        if shift:
+            kb.release(Key.shift)
+    else:
+        kb.type(c)
+
+
+# ---------- config ----------
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    try:
+        cfg.update(json.loads(CONFIG_PATH.read_text()))
+    except Exception:
+        pass
+    return cfg
+
+
+def save_config(cfg):
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(cfg, indent=2))
+
+
+# ---------- sidetone ----------
 
 class Sidetone:
-    """Sine tone that follows key down/up from the keyer, with a short ramp so it doesn't click."""
+    """Sine tone keyed by the keyer's down/up events, with a short ramp so it doesn't click."""
 
-    def __init__(self, hz, volume=0.3, rate=48000, ramp_ms=4):
+    def __init__(self, hz, volume, rate=48000, ramp_ms=4):
         import numpy as np
         import sounddevice as sd
 
@@ -42,7 +181,7 @@ class Sidetone:
         self.lock = threading.Lock()
         self.stream = sd.OutputStream(
             samplerate=rate, channels=1, dtype="float32",
-            blocksize=128, latency="low", callback=self._cb,
+            blocksize=64, latency="low", callback=self._cb,
         )
         self.stream.start()
 
@@ -50,29 +189,39 @@ class Sidetone:
         np = self.np
         with self.lock:
             target = 1.0 if self.on else 0.0
+            hz, vol = self.hz, self.vol
         n = np.arange(frames)
-        ph = self.phase + 2 * np.pi * self.hz * n / self.rate
-        self.phase = float((ph[-1] + 2 * np.pi * self.hz / self.rate) % (2 * np.pi))
-
+        ph = self.phase + 2 * np.pi * hz * n / self.rate
+        self.phase = float((ph[-1] + 2 * np.pi * hz / self.rate) % (2 * np.pi))
         if target > self.level:
             env = np.minimum(self.level + self.step * (n + 1), target)
         else:
             env = np.maximum(self.level - self.step * (n + 1), target)
         self.level = float(env[-1])
-
-        out[:, 0] = (np.sin(ph) * env * self.vol).astype("float32")
+        out[:, 0] = (np.sin(ph) * env * vol).astype("float32")
 
     def key(self, down):
         with self.lock:
             self.on = down
+
+    def set(self, hz=None, vol=None):
+        with self.lock:
+            if hz is not None:
+                self.hz = hz
+            if vol is not None:
+                self.vol = vol
 
     def close(self):
         self.stream.stop()
         self.stream.close()
 
 
+# ---------- focus + accessibility ----------
+
+_focus_cache = {"t": 0.0, "name": None}
+
+
 def _front_windows():
-    import ctypes
     user32 = ctypes.windll.user32
     hwnd = user32.GetForegroundWindow()
     n = user32.GetWindowTextLengthW(hwnd)
@@ -82,10 +231,12 @@ def _front_windows():
 
 
 def _front_mac():
-    # lsappinfo needs no accessibility permission
+    # lsappinfo needs no accessibility permission. the app name is the first quoted bit:
+    # "RustDesk" ASN:0x0-0x...: (in front)
     asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
     out = subprocess.run(["lsappinfo", "info", "-only", "name", asn], capture_output=True, text=True).stdout
-    return out
+    m = re.search(r'"([^"]+)"', out)
+    return m.group(1) if m else out
 
 
 def front_name():
@@ -105,89 +256,453 @@ def front_name():
     return name
 
 
-def target_ok(match, any_window):
-    if any_window:
+def can_type():
+    # macOS only lets a process send keystrokes once it is allowed under Accessibility
+    if sys.platform != "darwin":
         return True
-    name = front_name()
-    if name is None:
-        return True  # can't check on this OS, let it through
-    return match.lower() in name.lower()
+    try:
+        ax = ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        ax.AXIsProcessTrusted.restype = ctypes.c_bool
+        return bool(ax.AXIsProcessTrusted())
+    except Exception:
+        return True
 
 
-def open_port(port, wpm, events):
-    while True:
+def ask_for_accessibility():
+    # makes macOS list this process under Accessibility and show its own prompt,
+    # so allowing it is one switch instead of hunting for the python binary
+    if sys.platform != "darwin":
+        return
+    try:
+        ax = ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+        cf = ctypes.cdll.LoadLibrary(
+            "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        key = ctypes.c_void_p.in_dll(ax, "kAXTrustedCheckOptionPrompt")
+        true = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue")
+        keys = (ctypes.c_void_p * 1)(key)
+        vals = (ctypes.c_void_p * 1)(true)
+        cf.CFDictionaryCreate.restype = ctypes.c_void_p
+        cf.CFDictionaryCreate.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                          ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+        opts = cf.CFDictionaryCreate(
+            None, keys, vals, 1,
+            ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")),
+            ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks")))
+        ax.AXIsProcessTrustedWithOptions.argtypes = [ctypes.c_void_p]
+        ax.AXIsProcessTrustedWithOptions(opts)
+    except Exception as e:
+        print(f"couldn't ask for accessibility: {e}")
+
+
+# ---------- keyer link ----------
+
+def find_keyer():
+    # pro micro / leonardo / nano show up with an arduino or usbmodem / usbserial name
+    for p in list_ports.comports():
+        desc = f"{p.device} {p.description} {p.manufacturer or ''}".lower()
+        if any(k in desc for k in ("arduino", "usbmodem", "usbserial", "ch340", "32u4")):
+            return p.device
+    return None
+
+
+class Bridge:
+    def __init__(self, args):
+        self.args = args
+        self.cfg = load_config()
+        self.keyer = {}
+        self.port = None
+        self.ser = None
+        self.wlock = threading.Lock()
+        self.subs = []
+        self.subs_lock = threading.Lock()
+        self.typed = queue.Queue()
+        self.save_timer = None
+        self.tone = None
+        self.text = ""
+        self.focus_ok = None
+        self.opened_ui = False
+        self.type_lock = threading.Lock()
+        self.cw_open = False
+        self.last_typed = 0.0
+        if self.cfg["sidetone_on"]:
+            self._start_tone()
+
+    # ----- events to the panel -----
+
+    def emit(self, kind, **data):
+        msg = json.dumps({"type": kind, **data})
+        with self.subs_lock:
+            for q in self.subs:
+                q.put(msg)
+
+    def subscribe(self):
+        q = queue.Queue()
+        with self.subs_lock:
+            self.subs.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.subs_lock:
+            if q in self.subs:
+                self.subs.remove(q)
+
+    def state(self):
+        return {
+            "connected": self.ser is not None,
+            "port": self.port,
+            "keyer": self.keyer,
+            "bridge": self.cfg,
+            "can_type": can_type(),
+            "focus_ok": self.focus_ok,
+            "text": self.text[-200:],
+        }
+
+    # ----- sidetone -----
+
+    def _start_tone(self):
         try:
-            s = serial.Serial(port, 115200, timeout=0.05)
-            time.sleep(2)  # some boards reset when the port opens
-            if wpm:
-                s.write(f"W{wpm}\n".encode())
-            s.write(b"S1\n" if events else b"S0\n")
-            print(f"connected {port}" + (f" @ {wpm} wpm" if wpm else ""))
-            return s
-        except serial.SerialException as e:
-            print(f"can't open {port}: {e}, retrying")
+            self.tone = Sidetone(self.cfg["sidetone_hz"], self.cfg["volume"])
+        except Exception as e:
+            print(f"sidetone unavailable: {e}")
+            self.tone = None
+
+    def _stop_tone(self):
+        if self.tone:
+            self.tone.close()
+            self.tone = None
+
+    # ----- serial -----
+
+    def send(self, line):
+        with self.wlock:
+            if self.ser:
+                try:
+                    self.ser.write(f"{line}\n".encode())
+                except serial.SerialException:
+                    pass
+
+    def set_keyer(self, key, value):
+        if key not in KEYER_CMDS:
+            return
+        self.send(f"{KEYER_CMDS[key]}{int(value)}")
+        self.keyer[key] = int(value)
+        # save to the keyer's eeprom once the slider settles
+        if self.save_timer:
+            self.save_timer.cancel()
+        self.save_timer = threading.Timer(0.8, lambda: self.send("E"))
+        self.save_timer.start()
+
+    def set_bridge(self, key, value):
+        if key not in DEFAULTS:
+            return
+        kind = type(DEFAULTS[key])
+        self.cfg[key] = kind(value) if kind is not bool else bool(value)
+        save_config(self.cfg)
+        if key == "sidetone_on":
+            self._start_tone() if self.cfg[key] and not self.tone else None
+            self._stop_tone() if not self.cfg[key] else None
+        elif key in ("sidetone_hz", "volume") and self.tone:
+            self.tone.set(hz=self.cfg["sidetone_hz"], vol=self.cfg["volume"])
+        self.emit("state", **self.state())
+
+    def parse_report(self, body):
+        for tok in body.split():
+            k, v = tok[0], tok[1:]
+            if k in KEYER_KEYS and v.isdigit():
+                self.keyer[KEYER_KEYS[k]] = int(v)
+            elif k == "V":
+                self.keyer["version"] = int(v) if v.isdigit() else v
+        self.emit("state", **self.state())
+
+    def connect(self):
+        while True:
+            port = self.args.port or find_keyer()
+            if port:
+                try:
+                    s = serial.Serial(port, 115200, timeout=0.2)
+                    time.sleep(1.5)  # some boards reset when the port opens
+                    self.ser, self.port = s, port
+                    a = self.args
+                    for key, val in (("wpm", a.wpm), ("letter_gap", a.letter_gap and round(a.letter_gap * 10)),
+                                     ("word_gap", a.word_gap and round(a.word_gap * 10)), ("memory", a.memory)):
+                        if val is not None:
+                            self.send(f"{KEYER_CMDS[key]}{val}")
+                    self.send("S1")
+                    self.send("Q")
+                    print(f"keyer on {port}")
+                    notify("Keyer connected", f"{self.keyer.get('wpm', '')} wpm. Panel at 127.0.0.1:{self.args.ui_port}")
+                    self.emit("state", **self.state())
+                    if self.args.open_ui and not self.opened_ui:
+                        self.opened_ui = True
+                        open_panel(self.args.ui_port)
+                    return
+                except serial.SerialException as e:
+                    print(f"can't open {port}: {e}")
+            self.emit("state", **self.state())
             time.sleep(2)
 
+    def drop(self):
+        if self.tone:
+            self.tone.key(False)
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+        self.ser = None
+        self.opened_ui = False
+        print("keyer unplugged, waiting")
+        notify("Keyer unplugged", "Waiting for it to come back")
+        self.emit("state", **self.state())
 
-def main():
-    ap = argparse.ArgumentParser(description="paddle keyer to RustDesk bridge")
-    ap.add_argument("port", nargs="?", help="serial port of the keyer")
-    ap.add_argument("--wpm", type=int, help="set keyer speed on connect")
-    ap.add_argument("--window", default="RustDesk", help="focused window/app must contain this")
-    ap.add_argument("--any-window", action="store_true", help="skip the focus check")
-    ap.add_argument("--sidetone", type=int, metavar="HZ", help="play sidetone on the computer at this pitch")
-    ap.add_argument("--volume", type=float, default=0.3, help="sidetone volume 0 to 1")
-    ap.add_argument("--list", action="store_true", help="list serial ports and exit")
-    args = ap.parse_args()
+    # ----- typing -----
 
-    if args.list or not args.port:
-        for p in list_ports.comports():
-            print(f"{p.device}  {p.description}")
-        return
+    def typer(self):
+        warned = False
+        threading.Thread(target=self._closer, daemon=True).start()
+        while True:
+            c = self.typed.get()
+            if not self.cfg["typing"]:
+                continue
+            ok = self.cfg["any_window"] or self._target_ok()
+            if ok != self.focus_ok:
+                self.focus_ok = ok
+                self.emit("focus", ok=ok, app=front_name())
+            if not ok:
+                if not warned:
+                    print(f"\n'{self.cfg['window']}' not in front, dropping letters")
+                    warned = True
+                continue
+            warned = False
+            with self.type_lock:
+                if self.cfg["n1mm_auto"] and not self.cw_open:
+                    if c == " ":
+                        continue  # nothing to send yet, don't open the window for a space
+                    open_n1mm_cw()
+                    self.cw_open = True
+                    self.emit("cw_window", open=True)
+                press(c.lower())
+                self.last_typed = time.monotonic()
 
-    tone = Sidetone(args.sidetone, args.volume) if args.sidetone else None
-    s = open_port(args.port, args.wpm, tone is not None)
-    warned = False
+    def _closer(self):
+        # close N1MM's Send CW window once the operator stops. Enter closes it
+        # without cutting off what's still going out.
+        while True:
+            time.sleep(0.1)
+            if not self.cw_open:
+                continue
+            if time.monotonic() - self.last_typed < self.cfg["close_after"]:
+                continue
+            with self.type_lock:
+                if self.cw_open and (self.cfg["any_window"] or self._target_ok()):
+                    close_n1mm_cw()
+                self.cw_open = False
+                self.emit("cw_window", open=False)
 
-    try:
+    def _target_ok(self):
+        name = front_name()
+        if name is None:
+            return True
+        return self.cfg["window"].lower() in name.lower()
+
+    # ----- main loop -----
+
+    def run(self):
+        threading.Thread(target=self.typer, daemon=True).start()
+        self.connect()
+        dit = lambda: 1.2 / (self.keyer.get("wpm") or 28)
+        t_down = t_up = 0.0
+        frame = None
         while True:
             try:
-                data = s.read(64)
-            except serial.SerialException:
-                if tone:
-                    tone.key(False)
-                print("\nlost port, reconnecting")
-                s.close()
-                s = open_port(args.port, args.wpm, tone is not None)
+                data = self.ser.read(self.ser.in_waiting or 1)
+            except (serial.SerialException, OSError, TypeError, AttributeError):
+                self.drop()
+                self.connect()
                 continue
 
             for byte in data:
+                now = time.perf_counter()
+                if frame is not None:
+                    if byte == FRAME_END:
+                        self.parse_report(frame)
+                        frame = None
+                    else:
+                        frame += chr(byte)
+                    continue
+                if byte == FRAME_START:
+                    frame = ""
+                    continue
+
                 if byte == EV_DOWN:
-                    if tone:
-                        tone.key(True)
+                    if self.tone:
+                        self.tone.key(True)
+                    gap = (now - t_up) * 1000 if t_up else None
+                    if self.args.debug and t_up and (now - t_up) / dit() > 1.4:
+                        print(f" ({(now - t_up) / dit():.1f})", end=" ", flush=True)
+                    t_down = now
+                    self.emit("down", gap=gap)
                     continue
                 if byte == EV_UP:
-                    if tone:
-                        tone.key(False)
+                    if self.tone:
+                        self.tone.key(False)
+                    dur = (now - t_down) * 1000
+                    if self.args.debug:
+                        print("-" if dur / 1000 / dit() > 2 else ".", end="", flush=True)
+                    t_up = now
+                    self.emit("up", dur=dur)
                     continue
 
                 c = chr(byte)
                 if not c.isprintable():
                     continue
+                if self.args.debug:
+                    print(f"={c}", end="  " if c == " " else "", flush=True)
+                else:
+                    sys.stdout.write(c)
+                    sys.stdout.flush()
+                self.text = (self.text + c)[-400:]
+                self.emit("char", c=c)
+                self.typed.put(c)
 
-                if not target_ok(args.window, args.any_window):
-                    if not warned:
-                        print(f"\n'{args.window}' not focused, dropping chars")
-                        warned = True
-                    continue
-                warned = False
 
-                kb.type(c.lower())
-                sys.stdout.write(c)
-                sys.stdout.flush()
+# ---------- control panel ----------
+
+def notify(title, text):
+    if sys.platform != "darwin":
+        return
+    script = f'display notification "{text}" with title "Remote CW keyer" subtitle "{title}"'
+    subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def open_panel(port):
+    url = f"http://127.0.0.1:{port}"
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", url])
+    elif sys.platform == "win32":
+        os.startfile(url)
+    else:
+        subprocess.Popen(["xdg-open", url])
+
+
+def make_handler(bridge):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                body = (HERE / "panel.html").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/api/state":
+                self._json(bridge.state())
+            elif self.path == "/api/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                q = bridge.subscribe()
+                try:
+                    self.wfile.write(f"data: {json.dumps({'type': 'state', **bridge.state()})}\n\n".encode())
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            msg = q.get(timeout=15)
+                            self.wfile.write(f"data: {msg}\n\n".encode())
+                        except queue.Empty:
+                            self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    bridge.unsubscribe(q)
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            # only accept requests from the panel itself
+            origin = self.headers.get("Origin", "")
+            if origin and not origin.startswith(("http://127.0.0.1", "http://localhost")):
+                return self.send_error(403)
+            n = int(self.headers.get("Content-Length", 0))
+            try:
+                data = json.loads(self.rfile.read(n) or b"{}")
+            except json.JSONDecodeError:
+                return self.send_error(400)
+            if self.path == "/api/keyer":
+                for k, v in data.items():
+                    bridge.set_keyer(k, v)
+                bridge.emit("state", **bridge.state())
+            elif self.path == "/api/bridge":
+                for k, v in data.items():
+                    bridge.set_bridge(k, v)
+            elif self.path == "/api/test-send":
+                # push text through the same path the keyer's letters take
+                for c in str(data.get("text", ""))[:200]:
+                    bridge.typed.put(c)
+            elif self.path == "/api/clear":
+                bridge.text = ""
+                bridge.emit("state", **bridge.state())
+            elif self.path == "/api/accessibility":
+                if sys.platform == "darwin":
+                    subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"])
+            else:
+                return self.send_error(404)
+            self._json({"ok": True})
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser(description="paddle keyer to RustDesk bridge")
+    ap.add_argument("port", nargs="?", help="serial port of the keyer (found automatically if left out)")
+    ap.add_argument("--wpm", type=int, help="set keyer speed on connect")
+    ap.add_argument("--letter-gap", type=float, metavar="DITS", help="silence that ends a letter")
+    ap.add_argument("--word-gap", type=float, metavar="DITS", help="silence that ends a word")
+    ap.add_argument("--memory", type=int, metavar="PCT", help="%% of an element before the other paddle is remembered")
+    ap.add_argument("--ui-port", type=int, default=7373, help="control panel port (default 7373)")
+    ap.add_argument("--open-ui", action="store_true", help="open the control panel when the keyer plugs in")
+    ap.add_argument("--debug", action="store_true", help="print elements, gaps and decoded letters")
+    ap.add_argument("--list", action="store_true", help="list serial ports and exit")
+    args = ap.parse_args()
+
+    if args.list:
+        for p in list_ports.comports():
+            print(f"{p.device}  {p.description}")
+        return
+
+    bridge = Bridge(args)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.ui_port), make_handler(bridge))
+    except OSError:
+        print(f"port {args.ui_port} is busy, is the bridge already running? opening the panel instead")
+        open_panel(args.ui_port)
+        return
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"control panel on http://127.0.0.1:{args.ui_port}")
+    if not can_type():
+        print("this process can't type yet: allow Python under System Settings > Privacy & Security > Accessibility")
+        ask_for_accessibility()
+
+    try:
+        bridge.run()
     finally:
-        if tone:
-            tone.close()
+        if bridge.tone:
+            bridge.tone.close()
 
 
 if __name__ == "__main__":
