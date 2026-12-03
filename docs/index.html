@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Remote CW keyer</title>
+<title>CW keyer</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600&display=swap" rel="stylesheet">
@@ -56,7 +56,7 @@
   .led.on { background: var(--signal); box-shadow: 0 0 14px 2px rgba(240,106,29,.75), inset 0 -2px 3px rgba(0,0,0,.25); }
   .speed { font-size: 56px; font-weight: 500; line-height: .95; letter-spacing: -0.03em; }
   .speed small { display: block; font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--glass-dim); margin-top: 6px; }
-  .copy { min-width: 0; align-self: end; font-size: 36px; font-weight: 500; letter-spacing: .06em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-align: right; direction: rtl; }
+  .copy { min-width: 0; align-self: end; font-size: 36px; font-weight: 500; letter-spacing: .06em; line-height: 1.2; white-space: pre; overflow: hidden; text-align: right; direction: rtl; }
   .copy span { direction: ltr; unicode-bidi: bidi-override; }
   .copy .cursor { display: inline-block; width: .5em; border-bottom: 3px solid var(--signal); margin-left: 2px; }
   .copy.empty { color: var(--glass-dim); font-size: 18px; letter-spacing: 0; font-weight: 400; }
@@ -126,81 +126,64 @@
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <h1>Remote CW keyer</h1>
-      <p>Settings for the paddle keyer and the station it keys</p>
-    </div>
+    <h1>CW keyer</h1>
     <div class="status">
       <span class="chip" id="chip"><i></i><span>Not connected</span></span>
-      <button class="btn primary" id="connect">Connect keyer</button>
+      <button class="btn primary" id="connect">Connect</button>
     </div>
   </header>
 
-  <div class="notice" id="no-serial">This browser can't talk to USB devices. Open this page in Chrome or Edge on a computer. The keyer still works without it, this page is only for settings.</div>
+  <div class="notice" id="no-serial">Needs Chrome or Edge on a computer.</div>
 
   <section class="display" aria-label="Live keying">
     <div class="meter">
       <div class="led" id="led" aria-hidden="true"></div>
       <div class="speed"><span id="speed-big">--</span><small>wpm</small></div>
     </div>
-    <div class="copy empty" id="copy" aria-live="polite">Connect the keyer to see what you send</div>
+    <div class="copy empty" id="copy" aria-live="off">Not connected</div>
     <canvas id="tape" aria-hidden="true"></canvas>
   </section>
 
   <section class="settings off" id="settings">
     <div class="group">
       <h2>Keying</h2>
-      <p>Speed and timing.</p>
       <div class="ctl">
         <div class="row"><label for="wpm">Speed</label>
           <div class="stepper"><button data-step="-1" aria-label="Slower">-</button><output id="o-wpm">--</output><button data-step="1" aria-label="Faster">+</button></div></div>
         <input type="range" id="wpm" min="5" max="50" step="1" data-cmd="W">
       </div>
       <div class="ctl">
-        <div class="row"><label for="letterGap">Letter gap</label><span class="val" id="o-letterGap"></span></div>
-        <input type="range" id="letterGap" min="12" max="40" step="1" data-cmd="L" data-scale="10" data-unit=" dits">
-        <p class="hint">Only for the text shown here. The station gets your exact timing either way.</p>
+        <div class="row"><label for="iambic">Iambic</label>
+          <select id="iambic" data-cmd="I"><option value="1">B</option><option value="0">A</option></select></div>
       </div>
       <div class="ctl">
-        <div class="row"><label for="wordGap">Word gap</label><span class="val" id="o-wordGap"></span></div>
-        <input type="range" id="wordGap" min="30" max="100" step="1" data-cmd="G" data-scale="10" data-unit=" dits">
+        <div class="row"><label for="mem">Memory point</label><span class="val" id="o-mem"></span></div>
+        <input type="range" id="mem" min="0" max="100" step="5" data-cmd="M" data-unit="%">
       </div>
     </div>
 
     <div class="group">
       <h2>Paddle</h2>
-      <p>How the levers feel.</p>
-      <div class="ctl">
-        <div class="row"><label for="iambic">Iambic mode</label>
-          <select id="iambic" data-cmd="I"><option value="1">B, with memory</option><option value="0">A</option></select></div>
-      </div>
-      <div class="ctl">
-        <div class="row"><label for="mem">Memory point</label><span class="val" id="o-mem"></span></div>
-        <input type="range" id="mem" min="0" max="100" step="5" data-cmd="M" data-unit="%">
-        <p class="hint">How far into an element the other lever gets remembered.</p>
-      </div>
       <div class="ctl">
         <div class="row"><label for="debounce">Debounce</label><span class="val" id="o-debounce"></span></div>
         <input type="range" id="debounce" min="0" max="20" step="1" data-cmd="D" data-unit=" ms">
       </div>
       <div class="ctl">
-        <div class="row"><label for="swap">Swap levers</label><span class="switch"><input type="checkbox" id="swap" data-cmd="X"><span></span></span></div>
+        <div class="row"><label for="swap">Swap paddles</label><span class="switch"><input type="checkbox" id="swap" data-cmd="X"><span></span></span></div>
       </div>
     </div>
 
     <div class="group">
       <h2>Sidetone</h2>
-      <p>What you hear while you send.</p>
       <div class="ctl">
-        <div class="row"><label for="tone">Computer speaker</label><span class="switch"><input type="checkbox" id="tone"><span></span></span></div>
-        <p class="hint">Straight off the paddle, no decoding. Keep this tab open while you operate.</p>
+        <div class="row"><label for="tone">Speaker</label><span class="switch"><input type="checkbox" id="tone"><span></span></span></div>
       </div>
       <div class="ctl">
         <div class="row"><label for="vol">Volume</label><span class="val" id="o-vol"></span></div>
         <input type="range" id="vol" min="0" max="100" step="1" data-unit="%">
       </div>
       <div class="ctl">
-        <div class="row"><label for="piezo">Piezo on the keyer</label><span class="switch"><input type="checkbox" id="piezo" data-cmd="B"><span></span></span></div>
+        <div class="row"><label for="piezo">Piezo</label><span class="switch"><input type="checkbox" id="piezo" data-cmd="B"><span></span></span></div>
       </div>
       <div class="ctl">
         <div class="row"><label for="pitch">Pitch</label><span class="val" id="o-pitch"></span></div>
@@ -209,29 +192,25 @@
     </div>
 
     <div class="group">
-      <h2>Sending</h2>
-      <p>What the keyer sends over USB.</p>
+      <h2>USB</h2>
       <div class="ctl">
-        <div class="row"><label for="hid">Send to the remote</label><span class="switch"><input type="checkbox" id="hid" data-cmd="K"><span></span></span></div>
-        <p class="hint">Off to practice without anything going out.</p>
+        <div class="row"><label for="hid">Send</label><span class="switch"><input type="checkbox" id="hid" data-cmd="K"><span></span></span></div>
       </div>
       <div class="ctl">
-        <div class="row"><label for="station">Station keying</label><span class="switch"><input type="checkbox" id="station" data-cmd="Y"><span></span></span></div>
-        <p class="hint">On: exact paddle timing for the station agent. Off: types decoded letters into N1MM's Send CW window.</p>
+        <div class="row"><label for="station">Raw elements</label><span class="switch"><input type="checkbox" id="station" data-cmd="Y"><span></span></span></div>
+        <p class="hint">Off types letters into N1MM instead.</p>
       </div>
     </div>
 
     <div class="group">
       <h2>Station</h2>
-      <p>How the station plays what you key.</p>
       <div class="ctl">
-        <div class="row"><label for="st_mode">Send</label>
-          <select id="st_mode" data-st="mode"><option value="r">Exact timing</option><option value="w">Whole words</option><option value="l">Letter by letter</option></select></div>
+        <div class="row"><label for="st_mode">Mode</label>
+          <select id="st_mode" data-st="mode"><option value="r">Raw</option><option value="w">Words</option><option value="l">Letters</option></select></div>
       </div>
       <div class="ctl">
         <div class="row"><label for="st_buffer">Buffer</label><span class="val" id="o-st_buffer"></span></div>
         <input type="range" id="st_buffer" min="100" max="1500" step="50" data-st="buffer" data-unit=" ms">
-        <p class="hint">How far the station runs behind you. Raise it if it gets choppy.</p>
       </div>
       <div class="ctl">
         <div class="row"><label for="st_delay">Letter buffer</label><span class="val" id="o-st_delay"></span></div>
@@ -241,40 +220,23 @@
 
     <div class="group">
       <h2>PTT</h2>
-      <p>Keying the radio around the CW.</p>
       <div class="ctl">
-        <div class="row"><label for="st_lead">Before CW</label><span class="val" id="o-st_lead"></span></div>
+        <div class="row"><label for="st_lead">Lead</label><span class="val" id="o-st_lead"></span></div>
         <input type="range" id="st_lead" min="0" max="200" step="5" data-st="lead" data-unit=" ms">
       </div>
       <div class="ctl">
         <div class="row"><label for="st_hang">Hang</label><span class="val" id="o-st_hang"></span></div>
         <input type="range" id="st_hang" min="100" max="3000" step="50" data-st="hang" data-unit=" ms">
-        <p class="hint" id="st-note">Station changes go out the next time you key with RustDesk in front.</p>
+        <p class="hint" id="st-note">Station settings send on the next key with RustDesk focused.</p>
       </div>
     </div>
   </section>
 
-  <section class="setup">
-    <div>
-      <h2>Using it</h2>
-      <p>Nothing to install on the computer you sit at.</p>
-    </div>
-    <ol>
-      <li>Plug the keyer into any computer.</li>
-      <li>Open RustDesk to the station and keep it in front.</li>
-      <li>Send. The station keys the radio with your exact timing.</li>
-      <li>Open this page in Chrome or Edge and press <b>Connect keyer</b>. Leave the tab open for sidetone through your speakers. Settings save to the keyer.</li>
-    </ol>
-  </section>
-
-  <section class="setup">
-    <div><h2>Keyer</h2><p>Put it back to how it shipped.</p></div>
-    <div><button class="btn danger" id="reset" disabled>Reset keyer to defaults</button></div>
-  </section>
+  <div style="margin-top:22px"><button class="btn danger" id="reset" disabled>Reset keyer</button></div>
 
   <footer>
-    <span>Made by <strong>VE7TXK</strong></span>
-    <span id="fw">Keyer firmware unknown</span>
+    <span><strong>VE7TXK</strong></span>
+    <span id="fw"></span>
   </footer>
 </div>
 
@@ -282,12 +244,13 @@
 const $ = id => document.getElementById(id);
 const FRAME_START = 0x1E, FRAME_END = 0x1F, EV_DOWN = 0x01, EV_UP = 0x02;
 // report letter -> control id
-const REPORT = { W: "wpm", L: "letterGap", G: "wordGap", M: "mem", D: "debounce", X: "swap", B: "piezo", P: "pitch", K: "hid", Y: "station", I: "iambic" };
+const REPORT = { W: "wpm", M: "mem", D: "debounce", X: "swap", B: "piezo", P: "pitch", K: "hid", Y: "station", I: "iambic" };
 const STATION_DEFAULTS = { mode: "r", buffer: 300, delay: 20, lead: 30, hang: 900 };
 
 let port = null, writer = null, reading = false;
-let text = "", frame = null, saveTimer = null, keyDown = null;
+let lastUp = 0, text = "", frame = null, saveTimer = null, keyDown = null;
 const marks = [];
+const ditMs = () => 1200 / (+$("wpm").value || 20);
 
 // station settings can't be read back from the station, so remember what was last sent
 function stationPrefs() {
@@ -357,15 +320,15 @@ function sendSetting(cmd, v) {
 function sendStation(key, v) {
   const p = stationPrefs(); p[key] = v; saveStationPrefs(p);
   send("J" + key + "=" + v);
-  $("st-note").textContent = "Queued. Key a dit with RustDesk in front and it lands on the station.";
+  $("st-note").textContent = "Queued for the next key.";
 }
 
 function parseReport(s) {
   if (/^J\d+$/.test(s)) return;   // reply to a station setting, nothing to show
   for (const tok of s.split(/\s+/)) {
     const k = tok[0], v = tok.slice(1);
-    if (k === "V") $("fw").textContent = "Keyer firmware v" + v;
-    else if (k === "J" && +v === 0) $("st-note").textContent = "Station is up to date.";
+    if (k === "V") $("fw").textContent = "fw v" + v;
+    else if (k === "J" && +v === 0) $("st-note").textContent = "Station up to date.";
     else if (REPORT[k]) setCtl(REPORT[k], v);
   }
   $("settings").classList.remove("off");
@@ -378,18 +341,36 @@ function onByte(b) {
     return;
   }
   if (b === FRAME_START) { frame = ""; return; }
-  if (b === EV_DOWN) { toneOn(); $("led").classList.add("on"); keyDown = { start: performance.now(), end: null }; marks.push(keyDown); return; }
-  if (b === EV_UP) { toneOff(); $("led").classList.remove("on"); if (keyDown) keyDown.end = performance.now(); keyDown = null; return; }
-  if (b >= 32 && b < 127) { text = (text + String.fromCharCode(b)).slice(-400); renderText(); }
+  if (b === EV_DOWN) {
+    toneOn(); $("led").classList.add("on");
+    const now = performance.now();
+    if (lastUp) {
+      const gap = (now - lastUp) / ditMs();
+      if (gap >= 5) text += "   "; else if (gap >= 2) text += " ";
+    }
+    keyDown = { start: now, end: null }; marks.push(keyDown);
+    return;
+  }
+  if (b === EV_UP) {
+    toneOff(); $("led").classList.remove("on");
+    const now = performance.now();
+    if (keyDown) {
+      keyDown.end = now;
+      text = (text + ((now - keyDown.start) / ditMs() < 2 ? "\u00b7" : "\u2212")).slice(-400);
+      renderText();
+    }
+    keyDown = null; lastUp = now;
+    return;
+  }
 }
 
 function renderText() {
   const el = $("copy");
-  if (!text.trim()) { el.className = "copy empty"; el.textContent = port ? "Send something and it shows up here" : "Connect the keyer to see what you send"; return; }
+  if (!text.trim()) { el.className = "copy empty"; el.textContent = port ? "Waiting" : "Not connected"; return; }
   el.className = "copy"; el.innerHTML = "";
   const s = document.createElement("span"); s.textContent = text.slice(-80);
   const c = document.createElement("span"); c.className = "cursor";
-  el.append(s, c);
+  el.append(c, s);
 }
 
 async function readLoop() {
@@ -416,8 +397,8 @@ function disconnected() {
   toneOff();
   try { writer && writer.releaseLock(); } catch (e) { }
   writer = null; port = null;
-  chip("warn", "Keyer unplugged");
-  $("connect").textContent = "Connect keyer";
+  chip("warn", "Unplugged");
+  $("connect").textContent = "Connect";
   $("settings").classList.add("off");
   $("reset").disabled = true;
   renderText();
@@ -437,11 +418,11 @@ async function connect() {
     await port.open({ baudRate: 115200 });
   } catch (e) {
     port = null;
-    if (e.name !== "NotFoundError") chip("warn", "Couldn't open the keyer, is something else using it?");
+    if (e.name !== "NotFoundError") chip("warn", "Port busy");
     return;
   }
   writer = port.writable.getWriter();
-  chip("ok", "Keyer <b>connected</b>");
+  chip("ok", "<b>Connected</b>");
   $("connect").textContent = "Disconnect";
   $("reset").disabled = false;
   renderText();
@@ -471,7 +452,7 @@ document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("cl
   const el = $("wpm"); el.value = Math.min(50, Math.max(5, +el.value + +btn.dataset.step));
   el.dispatchEvent(new Event("input")); el.dispatchEvent(new Event("change"));
 }));
-$("reset").addEventListener("click", () => { if (confirm("Reset every keyer setting to its default?")) send("R"); });
+$("reset").addEventListener("click", () => { if (confirm("Reset keyer to defaults?")) send("R"); });
 $("connect").addEventListener("click", connect);
 
 $("tone").checked = tonePrefs.on;
@@ -486,7 +467,7 @@ for (const [k, v] of Object.entries(sp)) setCtl("st_" + k, v);
 if (!("serial" in navigator)) {
   $("no-serial").classList.add("show");
   $("connect").disabled = true;
-  chip("warn", "Needs Chrome or Edge");
+  chip("warn", "Chrome or Edge only");
 } else {
   navigator.serial.addEventListener("disconnect", e => { if (port && e.target === port) disconnected(); });
 }
