@@ -1,45 +1,64 @@
 # Remote CW Keyer
 
-Send CW with a real paddle into a remote ham station over RustDesk. Built to key a Yaesu FT-450D through a Yaesu SCU-17 and N1MM Logger+ on a Windows box at the station, from a Mac anywhere else.
+Key a remote station with a real paddle over RustDesk. Built for a Yaesu FT-450D on a Yaesu SCU-17 with N1MM Logger+ on the Windows PC at the station.
+
+Plug the keyer into any computer, open RustDesk to the station and send. Nothing to install on the computer you're sitting at.
+
+Settings page: [tristedw.ca/remote-cw-keyer](https://tristedw.ca/remote-cw-keyer/) (mirror at [tristedw.github.io/remote-cw-keyer](https://tristedw.github.io/remote-cw-keyer/))
 
 Made by Tristan Edwards, VE7TXK.
 
-## The problem
-
-The easy idea is to turn the paddle into key presses and push them through remote desktop. That falls apart fast. RustDesk adds 20 to 80 ms of jitter to every key event, and at 28 wpm a dit is only 43 ms long. Raw paddle timing sent over a remote desktop link turns into garbage on the air.
-
 ## How it works
 
-Do the keying at the operator's end and only send finished letters across the link.
-
 ```
-paddle -> Pro Micro (iambic keyer + sidetone + decode)
-       -> USB serial -> bridge.py -> key presses
-       -> RustDesk -> N1MM Send CW (opened and closed for you)
-       -> SCU-17 DTR -> FT-450D
+paddle -> Pro Micro (iambic keyer)
+       -> USB keyboard codes, one per dit/dah with the gap before it
+       -> RustDesk
+       -> cw-key.ps1 on the station (catches the codes, replays the timing)
+       -> SCU-17 DTR (CW) and RTS (PTT) -> FT-450D
 ```
 
-- **Plug in and go.** The Pro Micro also shows up as a USB keyboard, so on any computer it types what you send into whatever window is in front, with no software installed. When the bridge app is running it takes over the typing and adds the panel, computer sidetone and a check that RustDesk is in front.
-- **Keyer runs on the client.** An Arduino Pro Micro reads the paddle and does iambic keying with paddle memory and debounce. Settings live in its EEPROM.
-- **It decodes as you send.** The keyer knows every element it played, so decoding is exact. No audio DSP.
-- **Only text crosses the network.** The bridge types letters into the RustDesk window. Jitter does not matter when the payload is a whole letter.
-- **N1MM stays normal.** When you start keying the bridge opens N1MM's Send CW window (Ctrl+K), types into it, and presses Enter 1.5 s after you stop. Enter closes the window without cutting off what is still going out.
-- **Sidetone with no network delay**, from a piezo on the keyer or from the computer speakers, keyed by events the keyer sends over USB.
-- **Control panel** at `http://127.0.0.1:7373` with a live tape of your keying, the decoded text, and every setting.
+RustDesk adds 20 to 80 ms of jitter per key event and a dit at 28 wpm is 43 ms, so the timing can't ride on when the keys arrive. Instead the keyer measures each element and the gap before it and sends those numbers. The station agent plays them back a fixed buffer behind (300 ms default), so what goes out on air is your own fist with the jitter taken out. Nothing gets decoded on the way.
 
-## Tradeoffs
+- **Keyer:** Arduino Pro Micro reads the paddle, does iambic A/B with paddle memory and debounce, drives a piezo and keeps its settings in EEPROM.
+- **Over the link:** each element is `F17` held around `a` (dit) or `b` (dah) plus the gap before it in 10 ms units as two base 36 digits. Speed changes go as `F18` around the wpm, station settings as `F16` around `key=value`.
+- **Station agent:** a low level keyboard hook on the station that only acts on injected keys (what RustDesk sends), swallows the codes so no window sees them, and keys CW and PTT on the SCU-17.
+- **Settings page:** a static page that talks to the keyer over Web Serial. Live LED, tape and raw dits/dahs, sidetone through the computer speakers, every keyer setting, and the station settings.
 
-- On air you get N1MM's clean timing, not your own fist.
-- The signal on air runs about one letter behind what you key.
-- Anything the keyer can't decode goes out as `?`.
-- Listen to the local sidetone while sending, not the remote audio.
-- Mac speaker sidetone runs about 25 ms behind (CoreAudio output latency). The piezo has none.
+## Settings page
+
+Chrome or Edge on a computer (Web Serial). Press **Connect** and pick the keyer's port.
+
+- Keyer settings save to the keyer's EEPROM, so the page doesn't need to stay open for keying.
+- Leave the tab open if you want sidetone through the speakers. It plays straight off the keyer's key down/up events.
+- Station settings (mode, buffer, letter buffer, PTT lead, PTT hang) are queued in the keyer and go out ahead of the next element, so key once with RustDesk focused after changing them.
+
+## Station side
+
+Lives in `C:\cw` on the station PC. Everything starts from the Startup folder when the 450d account logs in.
+
+| Script | What it does |
+| --- | --- |
+| `cw-key.ps1` | Keyboard hook for the F16/F17/F18/F19 codes, replays elements on the SCU-17 (COM4), PTT around CW, mirrors N1MM's CW/PTT port (COM11 to COM10) to the SCU-17. Log `C:\cw\cw-key.log`, settings `C:\cw\cw-key.json` |
+| `cat-split.ps1` | Shares the radio CAT port (COM3, 38400 8N2, RTS high) with N1MM (COM5/COM6) and PCC-450D (COM7/COM8) through com0com pairs. 120 s TX timeout. VOX is off. Log `C:\cw\cat-split.log` |
+| `rotor\rotor-server.ps1` | Rotor controller on COM9, web page on `http://localhost:8450/` |
+| `open-station.vbs` | The **Station** desktop icon. Opens N1MM, PCC-450D and the rotor page, skipping anything already running |
+
+Station modes:
+
+| Mode | Plays |
+| --- | --- |
+| `r` raw (default) | Every element with your timing, buffer ms behind |
+| `w` words | Waits for a word gap, then sends the word |
+| `l` letters | Sends each letter after the letter buffer |
+
+N1MM setup: radio on COM5, CW/PTT on COM11 with DTR = CW and RTS = PTT. RustDesk keyboard mode on the client: Map, or the F keys may not get through.
 
 ## Hardware
 
-- Arduino Pro Micro (ATmega32U4) or a Nano
+- Arduino Pro Micro (ATmega32U4)
 - 3.5 mm stereo jack for the paddle
-- Piezo buzzer (optional with computer sidetone)
+- Piezo buzzer (optional)
 
 | Paddle | Pin |
 | --- | --- |
@@ -49,81 +68,48 @@ paddle -> Pro Micro (iambic keyer + sidetone + decode)
 | Piezo + | D9 |
 | Piezo - | GND |
 
-Inputs use internal pullups, no resistors needed.
+Inputs use internal pullups, no resistors.
 
 ## Flashing
 
 ```bash
 arduino-cli core install arduino:avr
+arduino-cli lib install Keyboard
 arduino-cli compile -b arduino:avr:micro firmware/paddle_keyer
 arduino-cli upload  -b arduino:avr:micro -p /dev/cu.usbmodemXXXX firmware/paddle_keyer
 ```
 
-If a Pro Micro won't take the upload, short RST to GND twice quickly and upload within 8 seconds.
-
-## Running the bridge
-
-```bash
-cd bridge
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python bridge.py           # finds the keyer, panel on :7373
-```
-
-Or double click `bridge/run-keyer.command`.
-
-To have it run in the background all the time and pick the keyer up whenever it's plugged in:
-
-```bash
-bridge/install-agent.sh
-```
-
-Then allow Python under **System Settings > Privacy & Security > Accessibility** (macOS asks on first run). Until it's allowed the bridge leaves the typing to the keyer, so sending still works.
-
-The first time the keyer is plugged into a Mac, Keyboard Setup Assistant opens because macOS sees a new keyboard. Quit it, it only asks once.
-
-| Option | What it does |
-| --- | --- |
-| `--open-ui` | Open the panel when the keyer plugs in |
-| `--wpm N`, `--letter-gap DITS`, `--word-gap DITS`, `--memory PCT` | Override keyer settings on connect |
-| `--debug` | Print elements, gaps and decoded letters |
-| `--list` | List serial ports |
-
-Everything else is set in the panel: speed, letter and word gap, paddle memory, swap paddles, piezo and computer sidetone, which app letters go to, and the N1MM auto window.
-
-## Settings worth knowing
-
-- **Letter gap (default 2.6 dits).** The silence that ends a letter. Too low and a late lever splits W into A + T. Too high and letters run together.
-- **Paddle memory (default 50%).** How far into an element the other lever starts to count. Raise it if you get extra dits or dahs.
-- **Only type into RustDesk.** Letters are held back unless RustDesk is in front, so nothing lands in the wrong app.
-
-## Mac keyboard details
-
-Two things that broke over RustDesk's Map mode and how the bridge handles them:
-
-- pynput can resolve digits to the numeric keypad. RustDesk passes those through as keypad keys and with NumLock off on the far end `7` becomes Home. The bridge sends main keyboard key codes for digits and punctuation.
-- RustDesk tracks Control from macOS flags-changed events, so a Control held through pynput never arrives. Ctrl+K is posted with Quartz events directly.
-
-## Station side
-
-- N1MM: radio on the CAT port, CW on the SCU-17 Standard port with DTR = CW, CW speed matched to the keyer.
-- RustDesk keyboard mode: Map.
-- Sharing CAT with other software (PCC-450D etc): com0com pairs plus hub4com with `--create-filter=pinmap:--rts=on --dtr=on` on the radio port. The FT-450D ignores CAT unless RTS is high.
+If it won't take the upload, short RST to GND twice quickly and upload within 8 seconds.
 
 ## Serial protocol
 
-| Direction | Data |
+115200 baud, commands end with a newline.
+
+| Command | Does |
 | --- | --- |
-| Keyer to PC | Decoded characters, a space at each word gap, `?` for anything it can't decode |
-| Keyer to PC | `0x01` key down, `0x02` key up, only after `S1` |
-| Keyer to PC | `0x1E` settings report `0x1F`, e.g. `V3 W28 L26 G50 M50 X0 B1 P600 K1 A1 C15` |
-| PC to keyer | `W` wpm, `L` letter gap, `G` word gap (tenths of a dit), `M` memory %, `X` swap, `B` piezo on, `P` piezo Hz, `K` keyboard typing, `A` N1MM auto window, `C` close delay, `H` bridge is typing, `S` events, `T` test text, `Q` report, `E` save |
+| `W<wpm>` | Speed, 5 to 50 |
+| `M<pct>` | Paddle memory point |
+| `I<0/1>` | Iambic A / B |
+| `D<ms>` | Debounce, 0 to 20 |
+| `X<0/1>` | Swap paddles |
+| `B<0/1>`, `P<hz>` | Piezo on, pitch 300 to 1200 |
+| `K<0/1>` | Send over USB at all |
+| `Y<0/1>` | Raw elements for the station agent (1) or type decoded letters into N1MM's Send CW window (0) |
+| `J<key=value>` | Queue a station setting: `mode`, `buffer`, `delay`, `lead`, `hang`, `ptt` |
+| `L`, `G` | Letter and word gap in tenths of a dit, only used for letter typing mode |
+| `A`, `C`, `O`, `N`, `Z` | N1MM Send CW window handling for letter typing mode |
+| `S<0/1>` | Key down/up events on serial |
+| `T<text>` | Act as if text was keyed |
+| `Q` | Report settings |
+| `E` | Save to EEPROM |
+| `R` | Reset to defaults |
+
+Out of band from the keyer: `0x01` key down, `0x02` key up (after `S1`), and `0x1E ... 0x1F` around a settings report like `V5 W28 L30 G65 M50 X0 B1 P600 K1 ... Y1 J0`.
 
 ## Layout
 
 ```
-firmware/paddle_keyer/paddle_keyer.ino   keyer, sidetone, decoder, settings in EEPROM
-bridge/bridge.py                         serial to key presses, sidetone, N1MM auto window, panel server
-bridge/panel.html                        control panel
-bridge/run-keyer.command                 double click launcher
-bridge/install-agent.sh                  background login agent
+firmware/paddle_keyer/paddle_keyer.ino   keyer firmware
+docs/index.html                          settings page (GitHub Pages, also on tristedw.ca)
+bridge/                                  old Mac bridge app, not needed anymore
 ```
