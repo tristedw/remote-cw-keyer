@@ -131,6 +131,8 @@
   ol li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--ink); font-size: 12px; font-weight: 600; display: grid; place-items: center; }
   kbd { font: 500 12.5px "Poppins", sans-serif; background: var(--plate); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; }
 
+  select { font: 400 14px "Poppins", sans-serif; color: var(--ink); height: 32px; padding: 0 8px; border: 1px solid var(--rule); border-radius: var(--radius-s); background: #fff; }
+  select:focus-visible { outline: 3px solid rgba(240,106,29,.45); outline-offset: 1px; }
   footer { margin-top: 36px; padding-top: 16px; border-top: 1px solid var(--rule); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--soft); }
   footer strong { color: var(--ink); font-weight: 600; }
   footer a { color: inherit; text-underline-offset: 3px; }
@@ -313,8 +315,37 @@
       </div>
       <div class="ctl">
         <div class="row"><label for="close_after">Close after</label><span class="val" id="o-close_after"></span></div>
-        <input type="range" id="close_after" min="5" max="60" step="1" data-scale="10" data-unit=" s">
+        <input type="range" id="close_after" min="5" max="3000" step="5" data-scale="10" data-unit=" s">
         <p class="hint">How long after your last letter.</p>
+      </div>
+    </div>
+
+    <div class="group">
+      <h2>Station keying</h2>
+      <p>How the station sends what you key.</p>
+      <div class="ctl">
+        <div class="row"><label for="st_mode">Send</label>
+          <select id="st_mode"><option value="r">Exact timing</option><option value="w">Whole words</option><option value="l">Letter by letter</option></select></div>
+        <p class="hint">Exact timing sends your dits and dahs as you key them, no decoding. Whole words and letter by letter send what the decoder reads.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="st_buffer">Buffer</label><span class="val" id="o-st_buffer"></span></div>
+        <input type="range" id="st_buffer" min="100" max="1500" step="50" data-unit=" ms">
+        <p class="hint">Exact timing only. How far the station runs behind you. Raise it if the sending gets choppy.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="st_delay">Letter buffer</label><span class="val" id="o-st_delay"></span></div>
+        <input type="range" id="st_delay" min="4" max="40" step="1" data-unit=" dits">
+        <p class="hint">Letter by letter only. More buffer keeps the spacing even, at the cost of delay.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="st_lead">PTT before CW</label><span class="val" id="o-st_lead"></span></div>
+        <input type="range" id="st_lead" min="0" max="200" step="5" data-unit=" ms">
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="st_hang">PTT hang</label><span class="val" id="o-st_hang"></span></div>
+        <input type="range" id="st_hang" min="100" max="3000" step="50" data-unit=" ms">
+        <p class="hint" id="st_note">Changes go to the station the next time RustDesk is in front.</p>
       </div>
     </div>
 
@@ -378,7 +409,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const KEYER = ["wpm", "letter_gap", "word_gap", "memory", "debounce", "swap", "piezo_on", "piezo_hz", "hid_on", "close_enter"];
-const BRIDGE = ["typing", "window", "any_window", "sidetone_on", "sidetone_hz", "volume", "n1mm_auto", "notify", "open_ui"];
+const BRIDGE = ["typing", "window", "any_window", "sidetone_on", "sidetone_hz", "volume", "n1mm_auto", "notify", "open_ui", "st_delay", "st_lead", "st_hang", "st_buffer"];
 const BOOL = new Set(["typing", "any_window", "sidetone_on", "n1mm_auto", "notify", "open_ui"]);
 let state = { connected: false, keyer: {}, bridge: {} };
 let text = "";
@@ -423,11 +454,14 @@ function render() {
   const ct = $("chip-typing");
   let cls = "ok", txt = `Typing into <b>${b.any_window ? "any app" : (b.window || "RustDesk")}</b>`;
   if (!b.typing) { cls = ""; txt = "Letters off"; }
+  else if (b.send_mode === "station") { cls = "ok"; txt = "Keying at the <b>station</b>"; }
   else if (!state.can_type) { cls = "warn"; txt = "Keyer is typing as a keyboard"; }
   else if (state.focus_ok === false && !b.any_window) { cls = "warn"; txt = `Held back until <b>${b.window}</b> is in front`; }
   ct.className = "chip " + cls;
   ct.lastElementChild.innerHTML = txt;
   $("ax-notice").classList.toggle("show", state.can_type === false);
+  if (document.activeElement !== $("st_mode") && b.st_mode) $("st_mode").value = b.st_mode;
+  $("st_note").textContent = state.station_pending ? "Waiting to send to the station, bring RustDesk to the front." : "Saved on the station.";
 }
 
 function renderText() {
@@ -473,6 +507,7 @@ $("open_key").addEventListener("input", e => {
   if (/[a-z0-9]/.test(c)) send("open_key", c.charCodeAt(0));
 });
 $("window").addEventListener("change", e => send("window", e.target.value.trim() || "RustDesk"));
+$("st_mode").addEventListener("change", e => post("/api/bridge", { st_mode: e.target.value }));
 document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("click", () => {
   const el = $("wpm"); el.value = Math.min(50, Math.max(5, +el.value + +btn.dataset.step)); el.dispatchEvent(new Event("input"));
 }));

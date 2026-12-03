@@ -26,6 +26,8 @@ import serial
 from serial.tools import list_ports
 from pynput.keyboard import Controller, Key, KeyCode
 
+from station_cw import StationLink
+
 EV_DOWN = 0x01
 EV_UP = 0x02
 FRAME_START = 0x1E
@@ -45,6 +47,15 @@ DEFAULTS = {
     "close_after": 1.5,
     "notify": True,
     "open_ui": False,
+    "open_wait": 0.7,
+    "key_hold": 0.025,
+    "send_mode": "station",
+    "elements": True,
+    "st_mode": "r",
+    "st_delay": 20,
+    "st_lead": 30,
+    "st_hang": 800,
+    "st_buffer": 300,
 }
 
 AGENT_PLIST = Path.home() / "Library" / "LaunchAgents" / "ca.ve7txk.remote-cw-keyer.plist"
@@ -134,7 +145,38 @@ class _MacKeys:
 mac_keys = _MacKeys() if sys.platform == "darwin" else None
 
 
-def open_n1mm_cw(key="k", mods=1):
+def carrier(vk, text):
+    mac_keys.post(vk, True)
+    time.sleep(0.01)
+    for ch in text:
+        press(ch)
+    time.sleep(0.01)
+    mac_keys.post(vk, False)
+
+
+F16, F17, F18, F19 = 106, 64, 79, 80
+
+# panel setting -> station agent option
+STATION_OPTS = {"st_mode": "mode", "st_delay": "delay", "st_lead": "lead", "st_hang": "hang",
+                "st_buffer": "buffer"}
+B36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def raw_carrier(text):
+    # quick taps inside a held F17, about 15 ms for a whole element
+    mac_keys.post(F17, True)
+    for ch in text:
+        vk = MAC_LETTERS.get(ch.lower())
+        if vk is None:
+            vk = MAC_KEYS[ch][0]
+        mac_keys.post(vk, True)
+        time.sleep(0.004)
+        mac_keys.post(vk, False)
+        time.sleep(0.002)
+    mac_keys.post(F17, False)
+
+
+def open_n1mm_cw(key="k", mods=1, wait=0.7):
     # Ctrl+K opens N1MM's Send CW window by default. the key and modifiers can be
     # changed in the panel, and the keyer uses the same ones in keyboard mode.
     key = (key or "k").lower()
@@ -149,7 +191,9 @@ def open_n1mm_cw(key="k", mods=1):
         kb.release(KeyCode.from_char(key))
         for k in reversed(held):
             kb.release(k)
-    time.sleep(0.3)  # give the window time to open before the first letter lands
+    # the first letter used to land before Send CW was open over RustDesk and
+    # went into the callsign box instead
+    time.sleep(wait)
 
 
 def close_n1mm_cw():
@@ -161,13 +205,23 @@ def close_n1mm_cw():
         kb.release(Key.enter)
 
 
+KEY_HOLD = [0.025]
+
+
 def press(c):
+    hold = KEY_HOLD[0]
+    if c.isalpha():
+        kb.press(c)
+        time.sleep(hold)
+        kb.release(c)
+        return
     if sys.platform == "darwin" and c in MAC_KEYS:
         vk, shift = MAC_KEYS[c]
         key = KeyCode.from_vk(vk)
         if shift:
             kb.press(Key.shift)
         kb.press(key)
+        time.sleep(hold)
         kb.release(key)
         if shift:
             kb.release(Key.shift)
@@ -359,6 +413,16 @@ class Bridge:
         self.last_typed = 0.0
         if self.cfg["sidetone_on"]:
             self._start_tone()
+        KEY_HOLD[0] = float(self.cfg.get("key_hold", 0.025))
+        self.station = None
+        self.carrier_wpm = None
+        self.station_pending = {}
+        self.elq = queue.Queue()
+        self.station = StationLink(on_change=self._station_changed)
+
+    def _station_changed(self, up):
+        print("\nstation keyer " + ("linked" if up else "not reachable, typing into N1MM instead"))
+        self.emit("state", **self.state())
 
     # ----- events to the panel -----
 
@@ -389,6 +453,8 @@ class Bridge:
             "focus_ok": self.focus_ok,
             "text": self.text[-200:],
             "login": AGENT_PLIST.exists(),
+            "station": bool(self.station and self.station.up),
+            "station_pending": bool(getattr(self, "station_pending", None)),
         }
 
     # ----- sidetone -----
@@ -432,6 +498,14 @@ class Bridge:
         kind = type(DEFAULTS[key])
         self.cfg[key] = kind(value) if kind is not bool else bool(value)
         save_config(self.cfg)
+        if key == "st_mode":
+            self.cfg["elements"] = self.cfg[key] == "r"
+            save_config(self.cfg)
+        if key in STATION_OPTS:
+            self.station_pending[STATION_OPTS[key]] = self.cfg[key]
+            threading.Thread(target=self.push_station, daemon=True).start()
+        if key == "key_hold":
+            KEY_HOLD[0] = float(self.cfg[key])
         if key == "n1mm_auto":
             self.set_keyer("auto_win", 1 if self.cfg[key] else 0)
         if key == "sidetone_on":
@@ -525,13 +599,35 @@ class Bridge:
         threading.Thread(target=self._closer, daemon=True).start()
         while True:
             c = self.typed.get()
-            if not self.cfg["typing"] or not self.bridge_types:
+            if not self.cfg["typing"]:
+                continue
+            if self.cfg.get("send_mode") == "station":
+                if self.cfg.get("elements"):
+                    continue
+                wpm = self.keyer.get("wpm")
+                if self.station.up:
+                    if wpm and wpm != self.station.wpm:
+                        self.station.set_wpm(wpm)
+                    if c != "?":
+                        self.station.send(c)
+                    continue
+                if mac_keys and self.bridge_types and (self.cfg["any_window"] or self._target_ok()):
+                    if self.station_pending:
+                        self.push_station()
+                    with self.type_lock:
+                        if wpm and wpm != self.carrier_wpm:
+                            carrier(F18, str(wpm))
+                            self.carrier_wpm = wpm
+                        carrier(F19, c.lower())
+                    continue
+            if not self.bridge_types:
                 continue
             ok = self.cfg["any_window"] or self._target_ok()
             if ok != self.focus_ok:
                 self.focus_ok = ok
                 self.emit("focus", ok=ok, app=front_name())
             if not ok:
+                print(f"\ndropped '{c}', {front_name()} in front")
                 if not warned:
                     print(f"\n'{self.cfg['window']}' not in front, dropping letters")
                     warned = True
@@ -541,11 +637,45 @@ class Bridge:
                 if self.cfg["n1mm_auto"] and not self.cw_open:
                     if c == " ":
                         continue  # nothing to send yet, don't open the window for a space
-                    open_n1mm_cw(chr(self.keyer.get("open_key", 107)), self.keyer.get("open_mods", 1))
+                    open_n1mm_cw(chr(self.keyer.get("open_key", 107)), self.keyer.get("open_mods", 1),
+                                 float(self.cfg.get("open_wait", 0.7)))
                     self.cw_open = True
                     self.emit("cw_window", open=True)
                 press(c.lower())
                 self.last_typed = time.monotonic()
+
+    def push_station(self):
+        if not (mac_keys and self.bridge_types and (self.cfg["any_window"] or self._target_ok())):
+            return
+        with self.type_lock:
+            while self.station_pending:
+                k, v = self.station_pending.popitem()
+                carrier(F16, f"{k}={v}")
+                time.sleep(0.05)
+        self.emit("state", **self.state())
+
+    def element_sender(self):
+        # each dit or dah goes out with the exact gap before it, as measured here.
+        # the station replays that timing, so nothing is decoded on the way
+        while True:
+            dur, gap = self.elq.get()
+            if not self.cfg["typing"] or not (mac_keys and self.bridge_types):
+                continue
+            if not (self.cfg["any_window"] or self._target_ok()):
+                continue
+            wpm = self.keyer.get("wpm") or 28
+            dah = dur > 2 * (1.2 / wpm)
+            g = 1295 if gap is None else max(0, min(1295, int(round(gap * 100))))
+            code = ("B" if dah else "A") + B36[g // 36] + B36[g % 36]
+            with self.type_lock:
+                if self.station_pending:
+                    while self.station_pending:
+                        k, v = self.station_pending.popitem()
+                        carrier(F16, f"{k}={v}")
+                if wpm != self.carrier_wpm:
+                    carrier(F18, str(wpm))
+                    self.carrier_wpm = wpm
+                raw_carrier(code)
 
     def _closer(self):
         # close N1MM's Send CW window once the operator stops. Enter closes it
@@ -573,10 +703,12 @@ class Bridge:
 
     def run(self):
         threading.Thread(target=self.typer, daemon=True).start()
+        threading.Thread(target=self.element_sender, daemon=True).start()
         threading.Thread(target=self.watch_permission, daemon=True).start()
         self.connect()
         dit = lambda: 1.2 / (self.keyer.get("wpm") or 28)
         t_down = t_up = 0.0
+        el_gap = None
         frame = None
         while True:
             try:
@@ -605,6 +737,7 @@ class Bridge:
                     gap = (now - t_up) * 1000 if t_up else None
                     if self.args.debug and t_up and (now - t_up) / dit() > 1.4:
                         print(f" ({(now - t_up) / dit():.1f})", end=" ", flush=True)
+                    el_gap = (now - t_up) if t_up else None
                     t_down = now
                     self.emit("down", gap=gap)
                     continue
@@ -616,6 +749,8 @@ class Bridge:
                         print("-" if dur / 1000 / dit() > 2 else ".", end="", flush=True)
                     t_up = now
                     self.emit("up", dur=dur)
+                    if self.cfg.get("send_mode") == "station" and self.cfg.get("elements"):
+                        self.elq.put((dur / 1000, el_gap))
                     continue
 
                 c = chr(byte)
