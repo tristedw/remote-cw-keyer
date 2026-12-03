@@ -190,9 +190,17 @@
 
     <div class="group">
       <h2>Sidetone</h2>
-      <p>The piezo on the keyer.</p>
+      <p>What you hear while you send.</p>
       <div class="ctl">
-        <div class="row"><label for="piezo">Piezo</label><span class="switch"><input type="checkbox" id="piezo" data-cmd="B"><span></span></span></div>
+        <div class="row"><label for="tone">Computer speaker</label><span class="switch"><input type="checkbox" id="tone"><span></span></span></div>
+        <p class="hint">Straight off the paddle, no decoding. Keep this tab open while you operate.</p>
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="vol">Volume</label><span class="val" id="o-vol"></span></div>
+        <input type="range" id="vol" min="0" max="100" step="1" data-unit="%">
+      </div>
+      <div class="ctl">
+        <div class="row"><label for="piezo">Piezo on the keyer</label><span class="switch"><input type="checkbox" id="piezo" data-cmd="B"><span></span></span></div>
       </div>
       <div class="ctl">
         <div class="row"><label for="pitch">Pitch</label><span class="val" id="o-pitch"></span></div>
@@ -255,7 +263,7 @@
       <li>Plug the keyer into any computer.</li>
       <li>Open RustDesk to the station and keep it in front.</li>
       <li>Send. The station keys the radio with your exact timing.</li>
-      <li>Settings: open this page in Chrome or Edge and press <b>Connect keyer</b>. Close it when you're done, the keyer remembers everything.</li>
+      <li>Open this page in Chrome or Edge and press <b>Connect keyer</b>. Leave the tab open for sidetone through your speakers. Settings save to the keyer.</li>
     </ol>
   </section>
 
@@ -303,6 +311,38 @@ function setCtl(id, v) {
   if (id === "wpm") { $("o-wpm").textContent = v; $("speed-big").textContent = v; }
 }
 
+// ---- sidetone, driven straight by the key down/up bytes ----
+let actx = null, osc = null, amp = null;
+const tonePrefs = (() => { try { return Object.assign({ on: true, vol: 40 }, JSON.parse(localStorage.getItem("tone") || "{}")); } catch (e) { return { on: true, vol: 40 }; } })();
+function saveTone() { try { localStorage.setItem("tone", JSON.stringify(tonePrefs)); } catch (e) { } }
+
+// browsers only start audio after a click, so this runs from Connect and the switch
+function audioInit() {
+  if (!actx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC({ latencyHint: "interactive" });
+    osc = actx.createOscillator(); osc.type = "sine";
+    amp = actx.createGain(); amp.gain.value = 0;
+    osc.connect(amp).connect(actx.destination);
+    osc.start();
+  }
+  if (actx.state !== "running") actx.resume();
+}
+function toneOn() {
+  if (!actx || !tonePrefs.on) return;
+  const t = actx.currentTime, v = Math.pow(tonePrefs.vol / 100, 2) * 0.6;
+  osc.frequency.setValueAtTime(+$("pitch").value || 600, t);
+  amp.gain.cancelScheduledValues(t);
+  amp.gain.setTargetAtTime(v, t, 0.002);   // ~5ms rise, no click
+}
+function toneOff() {
+  if (!actx) return;
+  const t = actx.currentTime;
+  amp.gain.cancelScheduledValues(t);
+  amp.gain.setTargetAtTime(0, t, 0.002);
+}
+
 function chip(cls, html) { const c = $("chip"); c.className = "chip " + cls; c.lastElementChild.innerHTML = html; }
 
 async function send(line) {
@@ -338,8 +378,8 @@ function onByte(b) {
     return;
   }
   if (b === FRAME_START) { frame = ""; return; }
-  if (b === EV_DOWN) { $("led").classList.add("on"); keyDown = { start: performance.now(), end: null }; marks.push(keyDown); return; }
-  if (b === EV_UP) { $("led").classList.remove("on"); if (keyDown) keyDown.end = performance.now(); keyDown = null; return; }
+  if (b === EV_DOWN) { toneOn(); $("led").classList.add("on"); keyDown = { start: performance.now(), end: null }; marks.push(keyDown); return; }
+  if (b === EV_UP) { toneOff(); $("led").classList.remove("on"); if (keyDown) keyDown.end = performance.now(); keyDown = null; return; }
   if (b >= 32 && b < 127) { text = (text + String.fromCharCode(b)).slice(-400); renderText(); }
 }
 
@@ -373,6 +413,7 @@ async function readLoop() {
 
 function disconnected() {
   reading = false;
+  toneOff();
   try { writer && writer.releaseLock(); } catch (e) { }
   writer = null; port = null;
   chip("warn", "Keyer unplugged");
@@ -390,6 +431,7 @@ async function connect() {
     chip("", "Not connected");
     return;
   }
+  audioInit();
   try {
     port = await navigator.serial.requestPort();
     await port.open({ baudRate: 115200 });
@@ -431,6 +473,11 @@ document.querySelectorAll("[data-step]").forEach(btn => btn.addEventListener("cl
 }));
 $("reset").addEventListener("click", () => { if (confirm("Reset every keyer setting to its default?")) send("R"); });
 $("connect").addEventListener("click", connect);
+
+$("tone").checked = tonePrefs.on;
+$("vol").value = tonePrefs.vol; fill($("vol")); label($("vol"));
+$("tone").addEventListener("change", e => { tonePrefs.on = e.target.checked; saveTone(); if (e.target.checked) audioInit(); else toneOff(); });
+$("vol").addEventListener("input", e => { tonePrefs.vol = +e.target.value; saveTone(); });
 
 // station settings from last time
 const sp = stationPrefs();
